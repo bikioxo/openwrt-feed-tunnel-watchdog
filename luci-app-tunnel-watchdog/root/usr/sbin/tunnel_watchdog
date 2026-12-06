@@ -16,6 +16,7 @@ STATUS=/tmp/tunnel_watchdog.status.json
 TRIGGER=/tmp/tunnel_watchdog.trigger
 FAILTS=/tmp/tunnel_watchdog.failts
 PIDFILE=/var/run/tunnel_watchdog.pid
+DAEMON_MODE=0
 
 # ---------- 配置读取 ----------
 cfg() {
@@ -25,6 +26,38 @@ cfg() {
 	printf '%s' "$v"
 }
 
+# 取整型配置并夹到 [min,max]，非法值退回默认值
+# 用法：cfg_int 键 默认 最小 最大
+cfg_int() {
+	local v min max
+	v=$(cfg "$1" "$2")
+	min=$3
+	max=$4
+	case "$v" in ''|*[!0-9]*) v=$2 ;; esac
+	case "$v" in ''|*[!0-9]*) v=$min ;; esac
+	[ "$v" -ge "$min" ] || v=$min
+	[ "$v" -le "$max" ] || v=$max
+	printf '%s' "$v"
+}
+
+is_num() {
+	awk -v v="$1" 'BEGIN{exit !(v ~ /^[0-9]+(\.[0-9]+)?$/)}'
+}
+
+# 本端隧道服务是否在运行（读 procd 的 ubus 状态，零配置）
+# 0=运行中 1=未运行 2=无法判定（脚本非 procd / ubus 缺失）
+svc_state() {
+	local init name out
+	init=$(cfg easytier_init /etc/init.d/easytier)
+	command -v ubus >/dev/null 2>&1 || { echo 2; return; }
+	grep -q 'USE_PROCD' "$init" 2>/dev/null || { echo 2; return; }
+	name=$(basename "$init")
+	out=$(ubus call service list "{\"name\":\"$name\"}" 2>/dev/null)
+	[ -n "$out" ] || { echo 2; return; }
+	printf '%s' "$out" | grep -q '"running":[[:space:]]*true' && { echo 0; return; }
+	echo 1
+}
+
 clean_msg() {
 	printf '%s' "$1" | tr -d '"\\' | tr '\n\r' '  ' | cut -c1-160
 }
@@ -32,7 +65,8 @@ clean_msg() {
 # ---------- 日志 ----------
 log() {
 	local max sz
-	max=$(cfg log_max_kb 256)
+	max=${LOG_MAX:-}
+	[ -n "$max" ] || { max=$(cfg log_max_kb 256); LOG_MAX=$max; }
 	if [ -f "$LOG" ]; then
 		sz=$(wc -c < "$LOG" 2>/dev/null || echo 0)
 		if [ "$sz" -gt $(( max * 1024 )) ]; then
@@ -87,9 +121,15 @@ measure_speed() {
 }
 
 # ---------- 测延迟 ----------
+# 注意：OpenWrt 的 busybox 默认不编 timeout（CONFIG_BUSYBOX_DEFAULT_TIMEOUT=n），
+# 必须像 measure_speed 一样先探测，否则命令不存在会导致 ping 结果为空 → 恒判超时。
 measure_rtt() {
 	local p
-	p=$(timeout 8 ping -c 3 -W 2 -q "$PING_IP" 2>/dev/null)
+	if command -v timeout >/dev/null 2>&1; then
+		p=$(timeout 8 ping -c 3 -W 2 -q "$PING_IP" 2>/dev/null)
+	else
+		p=$(ping -c 3 -W 2 -q "$PING_IP" 2>/dev/null)
+	fi
 	printf '%s' "$p" | grep -q 'min/avg/max' || { echo 9999; return; }
 	printf '%s\n' "$p" | sed -n 's#.*min/avg/max[^=]*=[[:space:]]*[0-9.]*/\([0-9.]*\)/.*#\1#p' | head -n 1
 }
@@ -106,32 +146,48 @@ restart_target() {
 	"$init" stop  >>"$LOG" 2>&1
 	sleep 2
 	"$init" start >>"$LOG" 2>&1
+	rc=$?
+	[ "$rc" -eq 0 ] || log "服务启动命令返回 $rc（仍继续等待并复测）"
 	sleep "$SETTLE"
 	return 0
 }
 
 unlock() {
 	rmdir "$LOCK" 2>/dev/null
-	trap - EXIT INT TERM
+	trap - EXIT
+	# 只撤销 EXIT，守护模式下的 INT/TERM 必须重新装回去，
+	# 否则第一次检测结束后进程被 stop 时不会清理 PID 文件与状态。
+	if [ "$DAEMON_MODE" = "1" ]; then
+		trap 'daemon_exit' INT TERM
+	else
+		trap - INT TERM
+	fi
+}
+
+daemon_exit() {
+	rmdir "$LOCK" 2>/dev/null   # 若正在检测中被停止，清掉残留锁，避免下一轮空转
+	log "守护进程退出"
+	set_status stopped "-" "-" "守护进程已停止"
+	rm -f "$PIDFILE"
+	exit 0
 }
 
 # ---------- 单轮检测（原脚本 check 逻辑） ----------
 run_check() {
 	PEER_IP=$(cfg peer_ip 10.10.10.2)
 	PING_IP=$(cfg ping_ip 10.5.5.1)
-	PORT=$(cfg port 5201)
-	DURATION=$(cfg duration 3)
-	THRESHOLD=$(cfg threshold 15)
-	RTT_MAX=$(cfg rtt_max 200)
-	SETTLE=$(cfg settle 40)
-	ATTEMPTS=$(cfg max_attempts 4)
-
-	case "$ATTEMPTS" in ''|*[!0-9]*) ATTEMPTS=4 ;; esac
-	[ "$ATTEMPTS" -ge 1 ] || ATTEMPTS=1
-
-	COOLDOWN=$(cfg cooldown 300)
-	case "$COOLDOWN" in ''|*[!0-9]*) COOLDOWN=300 ;; esac
+	PORT=$(cfg_int port 5201 1 65535)
+	DURATION=$(cfg_int duration 3 1 600)
+	SETTLE=$(cfg_int settle 40 0 3600)
+	ATTEMPTS=$(cfg_int max_attempts 4 1 20)
+	COOLDOWN=$(cfg_int cooldown 300 0 86400)
 	RTT_CHECK=$(cfg rtt_check 1)
+	RESTART_DEAD=$(cfg restart_dead_svc 1)
+
+	THRESHOLD=$(cfg threshold 15)
+	is_num "$THRESHOLD" || THRESHOLD=15
+	RTT_MAX=$(cfg rtt_max 200)
+	is_num "$RTT_MAX" || RTT_MAX=200
 
 	# 熔断冷却：上轮彻底失败后，冷却期内不再反复重启
 	if [ "$COOLDOWN" -gt 0 ] && [ -f "$FAILTS" ]; then
@@ -156,7 +212,7 @@ run_check() {
 		fi
 	fi
 	mkdir "$LOCK" 2>/dev/null || { log "无法创建锁，跳过"; return 0; }
-	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 	# ---- 初始采样 ----
 	s1=$(measure_speed)
@@ -167,14 +223,26 @@ run_check() {
 		return 0
 	fi
 	if [ "$s1" = "-1" ]; then
-		log "iperf3 服务端不可达 (可能正在重启或关机)，跳过本轮"
-		set_status unreachable "-" "$(measure_rtt)" "对端 ${PEER_IP}:${PORT} 不可达"
-		unlock
-		return 0
+		# 先分辨“对端不在”还是“本端服务挂了”：后者重启本地服务就能救回来
+		if [ "$RESTART_DEAD" = "1" ] && [ "$(svc_state)" = "1" ]; then
+			log "对端不可达，且本端隧道服务未运行 → 重启本地服务后再测"
+			set_status fixing "-" "-" "本端隧道服务未运行，正在重启"
+			restart_target && s1=$(measure_speed)
+		fi
+		if [ "$s1" = "-1" ] || [ "$s1" = "-2" ]; then
+			log "iperf3 服务端不可达 (对端可能关机或正在重启)，跳过本轮"
+			set_status unreachable "-" "$(measure_rtt)" "对端 ${PEER_IP}:${PORT} 不可达"
+			unlock
+			return 0
+		fi
 	fi
-	s2=$(measure_speed)
+
+	# 达标即不复测（正常路径少跑一次 iperf3，流量减半）；低于阈值才复测取较优值
 	speed=$s1
-	if [ "$s2" != "-1" ] && [ "$s2" != "-2" ] && gt "$s2" "$speed"; then speed=$s2; fi
+	if lt "$s1" "$THRESHOLD"; then
+		s2=$(measure_speed)
+		if [ "$s2" != "-1" ] && [ "$s2" != "-2" ] && gt "$s2" "$speed"; then speed=$s2; fi
+	fi
 	rtt=$(measure_rtt)
 
 	bad=0
@@ -214,9 +282,11 @@ run_check() {
 			unlock
 			return 1
 		fi
-		n2=$(measure_speed)
 		new_speed=$n1
-		if [ "$n2" != "-1" ] && [ "$n2" != "-2" ] && gt "$n2" "$new_speed"; then new_speed=$n2; fi
+		if lt "$n1" "$THRESHOLD"; then
+			n2=$(measure_speed)
+			if [ "$n2" != "-1" ] && [ "$n2" != "-2" ] && gt "$n2" "$new_speed"; then new_speed=$n2; fi
+		fi
 		new_rtt=$(measure_rtt)
 
 		bad=0
@@ -274,8 +344,7 @@ cmd_daemon() {
 	log "守护进程启动 (pid $$)"
 
 	local enabled delay interval n idle_logged=0
-	delay=$(cfg startup_delay 20)
-	case "$delay" in ''|*[!0-9]*) delay=20 ;; esac
+	delay=$(cfg_int startup_delay 20 0 3600)
 	log "等待 ${delay}s 让网络就绪..."
 	sleep "$delay"
 
@@ -302,9 +371,7 @@ cmd_daemon() {
 		run_check
 
 		# 分段休眠，随时响应“立即检测”
-		interval=$(cfg interval 60)
-		case "$interval" in ''|*[!0-9]*) interval=60 ;; esac
-		[ "$interval" -ge 10 ] || interval=10
+		interval=$(cfg_int interval 1800 10 86400)
 		n=0
 		while [ "$n" -lt "$interval" ]; do
 			sleep 1
@@ -317,7 +384,8 @@ cmd_daemon() {
 # ---------- 入口 ----------
 case "$1" in
 	daemon)
-		trap 'log "守护进程退出"; set_status stopped "-" "-" "守护进程已停止"; rm -f "$PIDFILE"; exit 0' INT TERM
+		DAEMON_MODE=1
+		trap 'daemon_exit' INT TERM
 		cmd_daemon
 		;;
 	check)

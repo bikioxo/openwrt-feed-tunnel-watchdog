@@ -13,7 +13,6 @@ var LOGF   = '/tmp/tunnel_watchdog.log';
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
 	recovered:   [ '已自动恢复', 'success' ],
-	degraded:    [ '链路劣化', 'warning' ],
 	fixing:      [ '正在自动修复', 'warning' ],
 	unreachable: [ '对端不可达', 'warning' ],
 	no_tool:     [ '缺少 iperf3', 'error' ],
@@ -184,40 +183,67 @@ return view.extend({
 		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '—';
 		var thr = uci.get('tunnel_watchdog', 'settings', 'threshold') || '15';
 		var rtt = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
-		var itv = uci.get('tunnel_watchdog', 'settings', 'interval') || '60';
+		var itv = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
 
 		setText('tw-peer', peer);
 		setText('tw-ping', ping);
 		setText('tw-th', '速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'
 			.format(thr, rtt, itv));
 
+		// 状态文件 3 秒刷一次；日志和进程状态 10 秒刷一次
+		// （日志可能有上百 KB，每 3 秒读一次对路由器是无谓的 rpc 与流量开销）
+		poll.add(function() {
+			return L.resolveDefault(fs.read(STATUS), '{}').then(function(t) {
+				self.updateState(parse(t));
+			});
+		}, 3);
+
 		poll.add(function() {
 			return Promise.all([
-				L.resolveDefault(fs.read(STATUS), '{}'),
 				L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' }),
 				L.resolveDefault(fs.read(LOGF), '')
 			]).then(function(r) {
-				self.updateDom(parse(r[0]), !!(r[1] && r[1].code === 0), r[2] || '');
+				self.updateRuntime(!!(r[0] && r[0].code === 0), r[1] || '');
 			});
-		}, 3);
+		}, 10);
 
 		return body;
 	},
 
 	updateDom: function(st, running, logtxt) {
+		this.updateState(st);
+		this.updateRuntime(running, logtxt);
+	},
+
+	updateState: function(st) {
 		var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
-		var b = document.getElementById('tw-banner');
 
-		if (b) {
-			b.className = 'alert-message ' + (running ? info[1] : 'warning');
-			b.textContent = running ? info[0] : '守护进程未运行（未启用或已被停止）';
-		}
+		this._state = info;
+		this.paintBanner();
 
-		setText('tw-run', running ? '运行中（procd 托管）' : '未运行');
 		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
 		setText('tw-time', fmtTime(st.ts));
 		setText('tw-msg', st.msg || '—');
+	},
+
+	updateRuntime: function(running, logtxt) {
+		this._running = running;
+		this.paintBanner();
+
+		setText('tw-run', running ? '运行中（procd 托管）' : '未运行');
 		setText('tw-log', tail(logtxt, 200) || '(暂无日志)');
+	},
+
+	paintBanner: function() {
+		var b = document.getElementById('tw-banner');
+		var info = this._state || [ '等待首次检测', 'notice' ];
+		var running = this._running;
+
+		if (!b)
+			return;
+
+		b.className = 'alert-message ' + (running ? info[1] : 'warning');
+		b.textContent = running ? info[0] : '守护进程未运行（未启用或已被停止）';
 	}
 });

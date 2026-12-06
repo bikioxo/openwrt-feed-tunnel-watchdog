@@ -62,6 +62,10 @@ var FIELDS = [
 		desc: '熔断后至少间隔这么久才再次尝试修复，防止无限重启。填 0 表示不冷却。'
 	},
 	{
+		key: 'restart_dead_svc', title: '本端服务停止时自动拉起', type: 'bool', def: '1',
+		desc: '测速不可达时，用 ubus 检查本端隧道服务是否还在运行；已停止则先重启它（对端真的关机时不会误动作）。'
+	},
+	{
 		key: 'easytier_init', title: '隧道服务脚本', type: 'text', def: '/etc/init.d/easytier',
 		desc: '劣化时被重启的服务脚本路径。'
 	},
@@ -229,18 +233,18 @@ return view.extend({
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
-			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'easytier_init' ]),
+			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
 			this.renderSection('日志', [ 'log_max_kb' ]),
 
 			el('div', { 'class': 'cbi-section' }, [
 				el('h3', {}, '判定逻辑'),
 				el('div', { 'class': 'cbi-section-node' }, [
 					el('ul', { 'style': 'margin:0;padding-left:1.4em;line-height:1.8' }, [
-						el('li', {}, '每轮连续测速两次取较优值，再测一次 RTT。'),
+						el('li', {}, '每轮测速一次；低于阈值才复测取较优值（正常时省一半流量），再测一次 RTT。'),
 						el('li', {}, '速率或 RTT 任一越界即判定劣化。'),
 						el('li', {}, '劣化后重启隧道服务并在等待时间结束后复测，最多连续重启设定次数。'),
 						el('li', {}, '全部失败则本轮熔断，下一轮检测周期再试，不会无限重启。'),
-						el('li', {}, '对端 iperf3 不可达时跳过本轮，避免误判。')
+						el('li', {}, '对端不可达时先查本端服务：已停止则重启它，本端正常才跳过本轮。')
 					])
 				])
 			]),

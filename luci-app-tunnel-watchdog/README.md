@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.0.0-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.0-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -98,7 +98,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 
 ## 三、界面
 
-**运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志（3 秒刷新），三个按钮——立即检测 / 重启守护 / 清空日志。
+**运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志，三个按钮——立即检测 / 重启守护 / 清空日志。状态 3 秒刷新，日志与进程状态 10 秒刷新（日志可能上百 KB，刷新太勤对路由器是无谓开销）。
 
 **参数设置页**：分组表单，保存后自动重启守护进程，`填入默认值` 可一键还原。
 
@@ -119,6 +119,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 重启后等待 | `settle` | `SETTLE` | 40 |
 | 单轮最多重启次数 | `max_attempts` | `MAX_ATTEMPTS_PER_CHECK` | 4 |
 | 熔断冷却时间 | `cooldown` | —（新增） | 300 |
+| 本端服务停止时自动拉起 | `restart_dead_svc` | —（新增） | 1 |
 | 隧道服务脚本 | `easytier_init` | 硬编码 `/etc/init.d/easytier` | 同左 |
 | 日志上限（KB） | `log_max_kb` | 1000 行 | 256 |
 
@@ -154,6 +155,21 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 - **测不出结果时按「不可达」跳过本轮**，不再当成 0 Mbps 去触发重启（原逻辑遇到 iperf3 被 kill/超时会误判）。
 - 新增熔断冷却，避免对端长期异常时每分钟重启一次。
 - 重启的是可配置的服务脚本，不再只认 easytier。
+
+---
+
+## 六之二、1.1.0 变更记录
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG | `measure_rtt()` 原先无条件调用 `timeout`。OpenWrt 24.10 的 busybox **默认不编 timeout**（`CONFIG_BUSYBOX_DEFAULT_TIMEOUT=n`），命令不存在时 ping 输出为空 → RTT 恒为 9999 → 每轮必判劣化、每轮都重启 EasyTier。现在和测速一样先探测再决定是否使用。 |
+| 修 BUG | `unlock()` 里 `trap - EXIT INT TERM` 会把守护进程的退出处理一起撤销，**首轮检测之后就再也不会清理 PID 文件与状态**。改成只撤销 EXIT，并把 INT/TERM 重新装回。 |
+| 修 BUG | 在检测中途停止守护进程会残留 `/tmp/tunnel_watchdog.lockdir`，导致下一轮最长空转 5 分钟。退出处理里补了清锁。 |
+| 省流量 | 首次采样已达标就不复测，低于阈值才复测取较优值。正常路径每轮 iperf3 从 2 次降到 1 次，**流量直接减半**（30 分钟周期约省 5 GB/天）。 |
+| 补功能 | 对端不可达时先用 `ubus` 查本端隧道服务是否仍在运行：**已停止 → 重启本地服务**；对端真关机（本端服务正常）→ 保持跳过，不误动作。这就是原脚本「本端 EasyTier 崩了反而永远不修」的漏洞。 |
+| 加固 | `port` / `duration` / `settle` / `max_attempts` / `cooldown` / `interval` 全部做数值钳位，手改 uci 填进非法值也不会把 `-t 0`（无限跑）传给 iperf3。 |
+| 加固 | 状态阈值（`threshold`/`rtt_max`）非数字时退回默认值，避免 `a+0` 当 0 处理导致全员判劣化。 |
+| 优化 | 日志上限值只读一次 uci（原来每写一行日志都 fork 一次 uci）。 |
 
 ---
 
