@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.0-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.1-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -98,9 +98,9 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 
 ## 三、界面
 
-**运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志，三个按钮——立即检测 / 重启守护 / 清空日志。状态 3 秒刷新，日志与进程状态 10 秒刷新（日志可能上百 KB，刷新太勤对路由器是无谓开销）。
+**运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志，四个按钮——启用守护 / 立即检测 / 重启守护 / 清空日志。状态 3 秒刷新，日志与进程状态 10 秒刷新（日志可能上百 KB，刷新太勤对路由器是无谓开销）。
 
-**参数设置页**：分组表单，保存后自动重启守护进程，`填入默认值` 可一键还原。
+**参数设置页**：分组表单。保存按钮用 LuCI 原生底部栏（保存并应用 / 保存 / 重置），保存后自动重载服务；「填入默认值」在页面下方的快捷操作区。
 
 ### 参数与原脚本的对应关系
 
@@ -139,6 +139,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 /etc/init.d/tunnel-watchdog start|stop|restart|enable|disable
 /usr/sbin/tunnel_watchdog check      # 前台跑一轮检测
 /usr/sbin/tunnel_watchdog trigger    # 异步触发一轮（界面按钮走这条）
+/usr/sbin/tunnel_watchdog enable     # 置 enabled=1 并 enable+start（界面「启用守护」走这条）
 /usr/sbin/tunnel_watchdog status     # 打印状态 JSON
 /usr/sbin/tunnel_watchdog clearlog
 ```
@@ -170,6 +171,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 加固 | `port` / `duration` / `settle` / `max_attempts` / `cooldown` / `interval` 全部做数值钳位，手改 uci 填进非法值也不会把 `-t 0`（无限跑）传给 iperf3。 |
 | 加固 | 状态阈值（`threshold`/`rtt_max`）非数字时退回默认值，避免 `a+0` 当 0 处理导致全员判劣化。 |
 | 优化 | 日志上限值只读一次 uci（原来每写一行日志都 fork 一次 uci）。 |
+
+---
+
+## 六之三、1.1.1 变更记录（界面问题）
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG | 设置页出现**两排「保存并应用」**。`luci.js` 的 `renderPageActions()` 只要视图定义了 `handleSave`/`handleSaveApply`/`handleReset` 任一（基类默认就有），就会自己再渲染一排 `cbi-page-actions`。改为只用框架那一排，删掉自定义按钮组；只读的概览页显式把三个 `handle*` 置 `null`（官方注释给的做法）关掉底部栏。 |
+| 修 BUG | 点「保存并应用」**一直转圈**。原实现在 `handleSave` 里自己调了 `uci.apply()`，框架的 `handleSaveApply` 随后又调 `ui.changes.apply()`，此时已无待应用项，等待流程不返回。现在 `handleSave` 只做 `uci.save()`，apply 交给框架。 |
+| 说明 | 前端不再自己 `fs.exec` 重启服务：`uci.apply` → `/sbin/reload_config` → 本包 `procd_add_reload_trigger` 会重载实例；即使没触发，守护每轮都重读 uci，参数下一轮自动生效。 |
+| 新增 | 概览页「启用守护」按钮 + `tunnel_watchdog enable` 子命令：一键 `enabled=1` + `enable` + `start`，解决「uci-defaults 因找不到 EasyTier 脚本自动停用」后只能去命令行改的窘境。 |
+| 改进 | 未运行时横幅区分「已停用」与「未运行」；当前参数表在配置读不到时回退到内置默认值，不再全显示「—」。 |
 
 ---
 

@@ -1,12 +1,10 @@
 'use strict';
 'require view';
-'require fs';
 'require ui';
 'require uci';
 
 var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
-var INIT = '/etc/init.d/tunnel-watchdog';
 
 var FIELDS = [
 	{
@@ -135,28 +133,47 @@ return view.extend({
 		return null;
 	},
 
+	// 保存只写 /etc/config，不动运行状态。
+	// 「保存并应用」由基类 handleSaveApply 负责：先调本函数保存，
+	// 再走 ui.changes.apply() → /sbin/reload_config → 本包的 reload trigger
+	// 自动重启守护进程。这样只有一个按钮组，且不会重复 apply 导致卡住。
 	handleSave: function() {
 		var v = this.collect();
 		var err = this.validate(v);
 
 		if (err) {
 			ui.addNotification(null, E('p', {}, err), 'warning');
-			return;
+			return Promise.reject(new Error(err));
 		}
 
 		FIELDS.forEach(function(f) {
 			uci.set(CONFIG, SECTION, f.key, v[f.key]);
 		});
 
-		return uci.save()
-			.then(function() { return uci.apply(); })
-			.then(function() { return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null); })
-			.then(function() {
-				ui.addNotification(null, E('p', {}, '配置已保存，守护进程已按新参数重启'), 'success');
-			})
-			.catch(function(e) {
-				ui.addNotification(null, E('p', {}, '保存失败：' + e), 'error');
-			});
+		return uci.save().then(function() {
+			ui.addNotification(null, E('p', {}, '配置已保存，点「保存并应用」后生效'), 'info');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, '保存失败：' + e), 'error');
+			throw e;
+		});
+	},
+
+	// 「重置」= 丢弃未保存的修改，回到 /etc/config 里的值
+	handleReset: function() {
+		var self = this;
+
+		FIELDS.forEach(function(f) {
+			var n = document.getElementById('tw_' + f.key);
+			if (!n)
+				return;
+			var val = self.value(f.key, f.def);
+			if (f.type === 'bool')
+				n.checked = (val === '1');
+			else
+				n.value = val;
+		});
+
+		ui.addNotification(null, E('p', {}, '已恢复为已保存的值'), 'info');
 	},
 
 	handleDefaults: function() {
@@ -229,7 +246,7 @@ return view.extend({
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
 			el('div', { 'class': 'cbi-map-descr' },
-				'修改后点击「保存并应用」会立即重启守护进程；所有参数等价于原脚本顶部的常量。'),
+				'「保存并应用」写入配置并重载服务；只点「保存」则下轮检测自动使用新参数。'),
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
@@ -249,16 +266,16 @@ return view.extend({
 				])
 			]),
 
-			el('div', { 'class': 'cbi-page-actions' }, [
-				el('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, 'handleSave')
-				}, '保存并应用'),
-				' ',
-				el('button', {
-					'class': 'btn cbi-button cbi-button-reset',
-					'click': ui.createHandlerFn(this, 'handleDefaults')
-				}, '填入默认值')
+			el('div', { 'class': 'cbi-section' }, [
+				el('h3', {}, '快捷操作'),
+				el('div', { 'class': 'cbi-section-node' }, [
+					el('button', {
+						'class': 'btn cbi-button cbi-button-reset',
+						'click': ui.createHandlerFn(this, 'handleDefaults')
+					}, '填入默认值'),
+					el('div', { 'class': 'cbi-value-description', 'style': 'margin-top:6px' },
+						'只改表单里的内容，仍需点底部「保存并应用」才会写入配置。')
+				])
 			])
 		]);
 

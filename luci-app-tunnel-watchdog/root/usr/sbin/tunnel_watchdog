@@ -338,6 +338,15 @@ cmd_trigger() {
 	fi
 }
 
+# ---------- 一键启用（界面「启用守护」按钮调用） ----------
+cmd_enable() {
+	uci -q set "$CONF.$SEC.enabled=1"
+	uci -q commit "$CONF"
+	/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
+	/etc/init.d/tunnel-watchdog start  >/dev/null 2>&1
+	printf 'enabled\n'
+}
+
 # ---------- 守护循环 ----------
 cmd_daemon() {
 	echo $$ > "$PIDFILE"
@@ -401,8 +410,11 @@ case "$1" in
 		: > "$LOG"
 		echo ok
 		;;
+	enable)
+		cmd_enable
+		;;
 	*)
-		echo "用法: $0 {daemon|check|trigger|status|clearlog}"
+		echo "用法: $0 {daemon|check|trigger|status|clearlog|enable}"
 		exit 1
 		;;
 esac

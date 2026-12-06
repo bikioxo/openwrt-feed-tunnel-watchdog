@@ -70,6 +70,11 @@ function numOrDash(v, unit, dashAt) {
 }
 
 return view.extend({
+	// 纯展示页：显式置 null 关闭框架自动生成的「保存/保存并应用/重置」底部栏
+	handleSave: null,
+	handleSaveApply: null,
+	handleReset: null,
+
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(uci.load('tunnel_watchdog'), null),
@@ -84,6 +89,15 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, (r && r.stdout ? r.stdout.trim() : '已触发') + '，正在检测…'), 'info');
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {}, '触发失败：' + e), 'error');
+		});
+	},
+
+	handleEnable: function() {
+		return fs.exec(SCRIPT, [ 'enable' ]).then(function() {
+			ui.addNotification(null, E('p', {},
+				'已启用并启动守护，首轮检测会在「开机启动延迟」之后开始'), 'success');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, '启用失败：' + e), 'error');
 		});
 	},
 
@@ -161,6 +175,11 @@ return view.extend({
 
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, 'handleEnable')
+				}, '启用守护'),
+				' ',
+				E('button', {
 					'class': 'btn cbi-button cbi-button-apply',
 					'click': ui.createHandlerFn(this, 'handleCheck')
 				}, '立即检测'),
@@ -179,11 +198,15 @@ return view.extend({
 
 		this.updateDom(st, running, logtxt);
 
-		var peer = uci.get('tunnel_watchdog', 'settings', 'peer_ip') || '—';
-		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '—';
+		// 配置读不到时回退到脚本内的默认值，避免整张表都是「—」
+		var peer = uci.get('tunnel_watchdog', 'settings', 'peer_ip') || '10.10.10.2';
+		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '10.5.5.1';
 		var thr = uci.get('tunnel_watchdog', 'settings', 'threshold') || '15';
 		var rtt = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
 		var itv = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
+		var en = uci.get('tunnel_watchdog', 'settings', 'enabled');
+
+		this._enabled = (en == null || en === '') ? true : (en === '1');
 
 		setText('tw-peer', peer);
 		setText('tw-ping', ping);
@@ -243,7 +266,15 @@ return view.extend({
 		if (!b)
 			return;
 
-		b.className = 'alert-message ' + (running ? info[1] : 'warning');
-		b.textContent = running ? info[0] : '守护进程未运行（未启用或已被停止）';
+		if (running) {
+			b.className = 'alert-message ' + info[1];
+			b.textContent = info[0];
+			return;
+		}
+
+		b.className = 'alert-message warning';
+		b.textContent = (this._enabled === false)
+			? '守护已停用（配置项 enabled=0），点「启用守护」开启'
+			: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试';
 	}
 });
