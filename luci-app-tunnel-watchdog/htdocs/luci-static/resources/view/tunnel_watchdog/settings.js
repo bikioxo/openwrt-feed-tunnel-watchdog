@@ -1,0 +1,263 @@
+'use strict';
+'require view';
+'require fs';
+'require ui';
+'require uci';
+
+var CONFIG = 'tunnel_watchdog';
+var SECTION = 'settings';
+var INIT = '/etc/init.d/tunnel-watchdog';
+
+var FIELDS = [
+	{
+		key: 'enabled', title: '启用守护', type: 'bool', def: '1',
+		desc: '关闭后守护进程保持待机，不做任何测速与重启。'
+	},
+	{
+		key: 'interval', title: '检测周期（秒）', type: 'int', def: '1800', min: 10, max: 86400,
+		desc: '两轮检测之间的间隔。原脚本 cron 为每 30 分钟一次，即 1800 秒。单轮检测约需 10~60 秒。'
+	},
+	{
+		key: 'startup_delay', title: '开机启动延迟（秒）', type: 'int', def: '20', min: 0, max: 600,
+		desc: '开机后先等待网络与 EasyTier 就绪，再开始首轮检测。'
+	},
+	{
+		key: 'peer_ip', title: '对端 iperf3 地址', type: 'ip', def: '10.10.10.2',
+		desc: '隧道对端运行 iperf3 -s 的地址（EasyTier 虚拟网段）。'
+	},
+	{
+		key: 'ping_ip', title: '延迟探测目标', type: 'ip', def: '10.5.5.1',
+		desc: '用于测量 RTT 的地址，通常填对端的业务网关。'
+	},
+	{
+		key: 'port', title: 'iperf3 端口', type: 'int', def: '5201', min: 1, max: 65535,
+		desc: ''
+	},
+	{
+		key: 'duration', title: '单次测速时长（秒）', type: 'int', def: '3', min: 1, max: 60,
+		desc: '越长越准，越短越省流量。'
+	},
+	{
+		key: 'threshold', title: '最低速率阈值（Mbps）', type: 'num', def: '15', min: 0, max: 100000,
+		desc: '速率低于该值即判定链路劣化，触发自动重启修复。'
+	},
+	{
+		key: 'rtt_max', title: '最大延迟阈值（ms）', type: 'num', def: '200', min: 1, max: 60000,
+		desc: 'RTT 超过该值同样判定劣化。'
+	},
+	{
+		key: 'rtt_check', title: '参与 RTT 判定', type: 'bool', def: '1',
+		desc: '关闭后只看速率，忽略延迟。若对端不响应 ICMP 导致反复重启，可关闭此项。'
+	},
+	{
+		key: 'settle', title: '重启后等待时间（秒）', type: 'int', def: '40', min: 0, max: 600,
+		desc: '重启隧道服务后等待其重新建链，再复测。'
+	},
+	{
+		key: 'max_attempts', title: '单轮最多重启次数', type: 'int', def: '4', min: 1, max: 20,
+		desc: '连续重启该次数仍无法恢复则熔断，等下一轮再试。'
+	},
+	{
+		key: 'cooldown', title: '熔断冷却时间（秒）', type: 'int', def: '300', min: 0, max: 86400,
+		desc: '熔断后至少间隔这么久才再次尝试修复，防止无限重启。填 0 表示不冷却。'
+	},
+	{
+		key: 'easytier_init', title: '隧道服务脚本', type: 'text', def: '/etc/init.d/easytier',
+		desc: '劣化时被重启的服务脚本路径。'
+	},
+	{
+		key: 'log_max_kb', title: '日志上限（KB）', type: 'int', def: '256', min: 8, max: 8192,
+		desc: '超过后自动保留最近 300 行。日志位于 /tmp，重启即清空。'
+	}
+];
+
+var IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/;
+
+function el(tag, attrs, children) {
+	return E(tag, attrs || {}, children || '');
+}
+
+return view.extend({
+	load: function() {
+		return uci.load(CONFIG);
+	},
+
+	value: function(key, def) {
+		var v = uci.get(CONFIG, SECTION, key);
+		return (v == null || v === '') ? def : v;
+	},
+
+	collect: function() {
+		var out = {};
+		FIELDS.forEach(function(f) {
+			var n = document.getElementById('tw_' + f.key);
+			if (!n)
+				return;
+			if (f.type === 'bool')
+				out[f.key] = n.checked ? '1' : '0';
+			else
+				out[f.key] = (n.value || '').trim();
+		});
+		return out;
+	},
+
+	validate: function(v) {
+		for (var i = 0; i < FIELDS.length; i++) {
+			var f = FIELDS[i];
+			var s = v[f.key];
+
+			if (f.type === 'bool')
+				continue;
+
+			if (s === '')
+				return '「%s」不能为空'.format(f.title);
+
+			if (f.type === 'ip') {
+				if (!IPv4.test(s))
+					return '「%s」不是合法的 IPv4 地址'.format(f.title);
+				continue;
+			}
+
+			if (f.type === 'int' || f.type === 'num') {
+				if (!/^\d+(\.\d+)?$/.test(s))
+					return '「%s」必须为数字'.format(f.title);
+				var n = parseFloat(s);
+				if (f.min != null && n < f.min || f.max != null && n > f.max)
+					return '「%s」应在 %s ~ %s 之间'.format(f.title, f.min, f.max);
+				if (f.type === 'int' && !/^\d+$/.test(s))
+					return '「%s」必须为整数'.format(f.title);
+			}
+		}
+		return null;
+	},
+
+	handleSave: function() {
+		var v = this.collect();
+		var err = this.validate(v);
+
+		if (err) {
+			ui.addNotification(null, E('p', {}, err), 'warning');
+			return;
+		}
+
+		FIELDS.forEach(function(f) {
+			uci.set(CONFIG, SECTION, f.key, v[f.key]);
+		});
+
+		return uci.save()
+			.then(function() { return uci.apply(); })
+			.then(function() { return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null); })
+			.then(function() {
+				ui.addNotification(null, E('p', {}, '配置已保存，守护进程已按新参数重启'), 'success');
+			})
+			.catch(function(e) {
+				ui.addNotification(null, E('p', {}, '保存失败：' + e), 'error');
+			});
+	},
+
+	handleDefaults: function() {
+		FIELDS.forEach(function(f) {
+			var n = document.getElementById('tw_' + f.key);
+			if (!n)
+				return;
+			if (f.type === 'bool')
+				n.checked = (f.def === '1');
+			else
+				n.value = f.def;
+		});
+		ui.addNotification(null, E('p', {}, '已填入默认值，需点击「保存并应用」才会生效'), 'info');
+	},
+
+	renderField: function(f) {
+		var val = this.value(f.key, f.def);
+		var id = 'tw_' + f.key;
+		var input;
+
+		if (f.type === 'bool') {
+			input = el('input', {
+				'id': id,
+				'type': 'checkbox',
+				'class': 'cbi-input-checkbox'
+			});
+			input.checked = (val === '1');
+		}
+		else {
+			var attrs = {
+				'id': id,
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'style': (f.type === 'ip' || f.type === 'text') ? 'width:16em' : 'width:8em'
+			};
+
+			if (f.type === 'int' || f.type === 'num')
+				attrs['inputmode'] = 'numeric';
+
+			input = el('input', attrs);
+			input.value = val;
+		}
+
+		return el('div', { 'class': 'cbi-value' }, [
+			el('label', { 'class': 'cbi-value-title', 'for': id }, f.title),
+			el('div', { 'class': 'cbi-value-field' }, [
+				input,
+				f.desc ? el('div', { 'class': 'cbi-value-description' }, f.desc) : ''
+			])
+		]);
+	},
+
+	renderSection: function(title, keys) {
+		var self = this;
+		var rows = FIELDS.filter(function(f) {
+			return keys.indexOf(f.key) !== -1;
+		}).map(function(f) {
+			return self.renderField(f);
+		});
+
+		return el('div', { 'class': 'cbi-section' }, [
+			el('h3', {}, title),
+			el('div', { 'class': 'cbi-section-node' }, rows)
+		]);
+	},
+
+	render: function() {
+		var self = this;
+
+		var body = el('div', { 'class': 'cbi-map' }, [
+			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
+			el('div', { 'class': 'cbi-map-descr' },
+				'修改后点击「保存并应用」会立即重启守护进程；所有参数等价于原脚本顶部的常量。'),
+
+			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
+			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
+			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'easytier_init' ]),
+			this.renderSection('日志', [ 'log_max_kb' ]),
+
+			el('div', { 'class': 'cbi-section' }, [
+				el('h3', {}, '判定逻辑'),
+				el('div', { 'class': 'cbi-section-node' }, [
+					el('ul', { 'style': 'margin:0;padding-left:1.4em;line-height:1.8' }, [
+						el('li', {}, '每轮连续测速两次取较优值，再测一次 RTT。'),
+						el('li', {}, '速率或 RTT 任一越界即判定劣化。'),
+						el('li', {}, '劣化后重启隧道服务并在等待时间结束后复测，最多连续重启设定次数。'),
+						el('li', {}, '全部失败则本轮熔断，下一轮检测周期再试，不会无限重启。'),
+						el('li', {}, '对端 iperf3 不可达时跳过本轮，避免误判。')
+					])
+				])
+			]),
+
+			el('div', { 'class': 'cbi-page-actions' }, [
+				el('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, 'handleSave')
+				}, '保存并应用'),
+				' ',
+				el('button', {
+					'class': 'btn cbi-button cbi-button-reset',
+					'click': ui.createHandlerFn(this, 'handleDefaults')
+				}, '填入默认值')
+			])
+		]);
+
+		return body;
+	}
+});

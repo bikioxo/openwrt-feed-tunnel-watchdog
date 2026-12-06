@@ -1,0 +1,223 @@
+'use strict';
+'require view';
+'require fs';
+'require poll';
+'require ui';
+'require uci';
+
+var SCRIPT = '/usr/sbin/tunnel_watchdog';
+var INIT   = '/etc/init.d/tunnel-watchdog';
+var STATUS = '/tmp/tunnel_watchdog.status.json';
+var LOGF   = '/tmp/tunnel_watchdog.log';
+
+var STATE = {
+	ok:          [ '链路正常', 'success' ],
+	recovered:   [ '已自动恢复', 'success' ],
+	degraded:    [ '链路劣化', 'warning' ],
+	fixing:      [ '正在自动修复', 'warning' ],
+	unreachable: [ '对端不可达', 'warning' ],
+	no_tool:     [ '缺少 iperf3', 'error' ],
+	failed:      [ '修复失败（已熔断）', 'error' ],
+	idle:        [ '空闲待机', 'notice' ],
+	stopped:     [ '已停止', 'notice' ]
+};
+
+function parse(text) {
+	try {
+		return JSON.parse(text || '{}') || {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function setText(id, text) {
+	var n = document.getElementById(id);
+	if (n)
+		n.textContent = text;
+}
+
+function two(n) {
+	return (n < 10 ? '0' : '') + n;
+}
+
+function fmtTime(ts) {
+	var t = parseInt(ts, 10);
+	if (!t || isNaN(t))
+		return '—';
+	var d = new Date(t * 1000);
+	if (isNaN(d.getTime()))
+		return '—';
+	return '%s-%s-%s %s:%s:%s'.format(
+		d.getFullYear(), two(d.getMonth() + 1), two(d.getDate()),
+		two(d.getHours()), two(d.getMinutes()), two(d.getSeconds()));
+}
+
+function tail(text, lines) {
+	var arr = (text || '').replace(/\s+$/, '').split('\n');
+	if (arr.length > lines)
+		arr = arr.slice(arr.length - lines);
+	return arr.join('\n');
+}
+
+function numOrDash(v, unit, dashAt) {
+	if (v == null || v === '' || v === '-')
+		return '—';
+	var f = parseFloat(v);
+	if (isNaN(f))
+		return '—';
+	if (dashAt != null && f >= dashAt)
+		return '超时';
+	return f.toFixed(f % 1 === 0 ? 0 : (f < 10 ? 2 : 1)) + (unit || '');
+}
+
+return view.extend({
+	load: function() {
+		return Promise.all([
+			L.resolveDefault(uci.load('tunnel_watchdog'), null),
+			L.resolveDefault(fs.read(STATUS), '{}'),
+			L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' }),
+			L.resolveDefault(fs.read(LOGF), '')
+		]);
+	},
+
+	handleCheck: function() {
+		return fs.exec(SCRIPT, [ 'trigger' ]).then(function(r) {
+			ui.addNotification(null, E('p', {}, (r && r.stdout ? r.stdout.trim() : '已触发') + '，正在检测…'), 'info');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, '触发失败：' + e), 'error');
+		});
+	},
+
+	handleRestart: function() {
+		return fs.exec(INIT, [ 'restart' ]).then(function() {
+			ui.addNotification(null, E('p', {}, '守护进程已重启'), 'success');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, '重启失败：' + e), 'error');
+		});
+	},
+
+	handleClear: function() {
+		return fs.exec(SCRIPT, [ 'clearlog' ]).then(function() {
+			setText('tw-log', '(日志已清空)');
+			ui.addNotification(null, E('p', {}, '日志已清空'), 'success');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, '清空失败：' + e), 'error');
+		});
+	},
+
+	render: function(data) {
+		var self = this;
+		var st = parse(data[1]);
+		var running = !!(data[2] && data[2].code === 0);
+		var logtxt = data[3] || '';
+
+		function row(label, id) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, label),
+				E('td', { 'class': 'td', 'id': id }, '—')
+			]);
+		}
+
+		var banner = E('div', { 'class': 'alert-message success', 'id': 'tw-banner' }, '读取中…');
+
+		var statusTable = E('table', { 'class': 'table' }, [
+			row('守护进程', 'tw-run'),
+			row('当前速率', 'tw-speed'),
+			row('链路延迟 RTT', 'tw-rtt'),
+			row('最近检测时间', 'tw-time'),
+			row('判定说明', 'tw-msg')
+		]);
+
+		var cfgTable = E('table', { 'class': 'table' }, [
+			row('对端测速地址', 'tw-peer'),
+			row('延迟探测目标', 'tw-ping'),
+			row('判定阈值', 'tw-th')
+		]);
+
+		var body = E('div', { 'class': 'cbi-map' }, [
+			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
+			E('div', { 'class': 'cbi-map-descr' }, '按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。'),
+
+			banner,
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '实时状态'),
+				E('div', { 'class': 'cbi-section-node' }, statusTable)
+			]),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '当前参数'),
+				E('div', { 'class': 'cbi-section-node' }, cfgTable)
+			]),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '运行日志'),
+				E('div', { 'class': 'cbi-section-node' }, [
+					E('pre', {
+						'id': 'tw-log',
+						'style': 'margin:0;padding:8px;max-height:22em;overflow:auto;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;'
+					}, tail(logtxt, 200) || '(暂无日志)')
+				])
+			]),
+
+			E('div', { 'class': 'cbi-page-actions' }, [
+				E('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, 'handleCheck')
+				}, '立即检测'),
+				' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, 'handleRestart')
+				}, '重启守护'),
+				' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-reset',
+					'click': ui.createHandlerFn(this, 'handleClear')
+				}, '清空日志')
+			])
+		]);
+
+		this.updateDom(st, running, logtxt);
+
+		var peer = uci.get('tunnel_watchdog', 'settings', 'peer_ip') || '—';
+		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '—';
+		var thr = uci.get('tunnel_watchdog', 'settings', 'threshold') || '15';
+		var rtt = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
+		var itv = uci.get('tunnel_watchdog', 'settings', 'interval') || '60';
+
+		setText('tw-peer', peer);
+		setText('tw-ping', ping);
+		setText('tw-th', '速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'
+			.format(thr, rtt, itv));
+
+		poll.add(function() {
+			return Promise.all([
+				L.resolveDefault(fs.read(STATUS), '{}'),
+				L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' }),
+				L.resolveDefault(fs.read(LOGF), '')
+			]).then(function(r) {
+				self.updateDom(parse(r[0]), !!(r[1] && r[1].code === 0), r[2] || '');
+			});
+		}, 3);
+
+		return body;
+	},
+
+	updateDom: function(st, running, logtxt) {
+		var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
+		var b = document.getElementById('tw-banner');
+
+		if (b) {
+			b.className = 'alert-message ' + (running ? info[1] : 'warning');
+			b.textContent = running ? info[0] : '守护进程未运行（未启用或已被停止）';
+		}
+
+		setText('tw-run', running ? '运行中（procd 托管）' : '未运行');
+		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
+		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
+		setText('tw-time', fmtTime(st.ts));
+		setText('tw-msg', st.msg || '—');
+		setText('tw-log', tail(logtxt, 200) || '(暂无日志)');
+	}
+});

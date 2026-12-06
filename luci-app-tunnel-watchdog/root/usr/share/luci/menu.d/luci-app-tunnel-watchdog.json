@@ -1,0 +1,35 @@
+{
+	"admin/services/tunnel-watchdog": {
+		"title": "隧道守护",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "tunnel_watchdog/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-tunnel-watchdog" ]
+		}
+	},
+	"admin/services/tunnel-watchdog/overview": {
+		"title": "运行状态",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "tunnel_watchdog/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-tunnel-watchdog" ]
+		}
+	},
+	"admin/services/tunnel-watchdog/settings": {
+		"title": "参数设置",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "tunnel_watchdog/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-tunnel-watchdog" ]
+		}
+	}
+}

@@ -1,0 +1,21 @@
+{
+	"luci-app-tunnel-watchdog": {
+		"description": "Grant access to EasyTier tunnel watchdog",
+		"read": {
+			"file": {
+				"/tmp/tunnel_watchdog.status.json": [ "read" ],
+				"/tmp/tunnel_watchdog.log": [ "read" ],
+				"/usr/sbin/tunnel_watchdog": [ "exec" ],
+				"/etc/init.d/tunnel-watchdog": [ "exec" ]
+			},
+			"uci": [ "tunnel_watchdog" ]
+		},
+		"write": {
+			"file": {
+				"/usr/sbin/tunnel_watchdog": [ "exec" ],
+				"/etc/init.d/tunnel-watchdog": [ "exec" ]
+			},
+			"uci": [ "tunnel_watchdog" ]
+		}
+	}
+}

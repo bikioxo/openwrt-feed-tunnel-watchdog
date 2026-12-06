@@ -1,0 +1,169 @@
+# luci-app-tunnel-watchdog
+
+EasyTier 隧道守护的 LuCI 插件。把你那份 `tunnel_watchdog.sh` 的全部逻辑（iperf3 测速 + ping 测 RTT → 劣化自动重启 EasyTier → 连环重试 → 熔断）做成了**可编译进固件**的 OpenWrt 软件包，附带一个简洁的状态页和参数页。
+
+适用于 ImmortalWrt 24.10 / OpenWrt 23.05+ 的 LuCI（JS 版前端），x86_64 及其它平台通用。
+
+---
+
+## 一、包内容
+
+```
+luci-app-tunnel-watchdog/
+├── Makefile                                  # OpenWrt 打包脚本
+├── README.md
+├── root/
+│   ├── etc/
+│   │   ├── config/tunnel_watchdog            # UCI 配置（原脚本顶部常量）
+│   │   ├── init.d/tunnel-watchdog            # procd 服务（开机自启、异常拉起）
+│   │   └── uci-defaults/90_...               # 首次启动初始化
+│   └── usr/
+│       ├── sbin/tunnel_watchdog              # 守护脚本本体
+│       └── share/
+│           ├── luci/menu.d/...json           # 菜单注册
+│           └── rpcd/acl.d/...json            # 前端权限（读写 UCI、exec、读日志）
+└── htdocs/luci-static/resources/view/tunnel_watchdog/
+    ├── overview.js                           # 运行状态页
+    └── settings.js                           # 参数设置页
+```
+
+编译后路由器上的位置：脚本在 `/usr/sbin/tunnel_watchdog`，配置在 `/etc/config/tunnel_watchdog`，界面在「服务 → 隧道守护」。
+
+---
+
+## 二、编译进固件（重点）
+
+### 方式 A：放进 `package/` 目录（推荐）
+
+```bash
+cd ~/immortalwrt            # 你的 24.10 源码根目录
+cp -r /path/to/luci-app-tunnel-watchdog package/
+```
+
+```bash
+make menuconfig
+```
+
+进入路径：
+
+```
+LuCI
+ └── 3. Applications
+      └── <*> luci-app-tunnel-watchdog ....... EasyTier Tunnel Watchdog
+```
+
+**按 `*` 编进固件**（不要选 `M`，`M` 只会生成 ipk 而不进镜像）。`iperf3`、`luci-base` 是依赖，会自动勾上。
+
+```bash
+make -j$(nproc) V=s
+```
+
+出来的镜像（`bin/targets/x86/64/`）里就自带插件、默认开机自启，刷完不用再装任何东西。
+
+### 方式 B：先只编 ipk，在现有固件上验证
+
+```bash
+make package/luci-app-tunnel-watchdog/compile V=s
+ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
+```
+
+拷到路由器安装：
+
+```bash
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.0.0-1_all.ipk
+/etc/init.d/rpcd restart      # 让菜单/权限生效
+```
+
+### 方式 C：不想动源码树，用 feeds 挂外部目录
+
+`feeds.conf` 末尾加一行（路径指向本包**父目录**）：
+
+```
+src-link mypkgs /home/user/mypkgs
+```
+
+```bash
+./scripts/feeds update mypkgs
+./scripts/feeds install -a -p mypkgs
+make menuconfig     # 同样在 LuCI → Applications 里勾 *
+```
+
+### 三个坑提前说
+
+1. **别放 `feeds/luci/applications/`**：`./scripts/feeds update -a` 会把它覆盖掉。
+2. 改了包内容后要 `touch package/luci-app-tunnel-watchdog/Makefile` 再编译，否则 make 可能认为没变化。
+3. 只在 `.config` 里手写 `CONFIG_PACKAGE_luci-app-tunnel-watchdog=y` 也行，但建议走 menuconfig 以免漏依赖。
+
+---
+
+## 三、界面
+
+**运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志（3 秒刷新），三个按钮——立即检测 / 重启守护 / 清空日志。
+
+**参数设置页**：分组表单，保存后自动重启守护进程，`填入默认值` 可一键还原。
+
+### 参数与原脚本的对应关系
+
+| 界面项 | UCI 键 | 原脚本常量 | 默认 |
+|---|---|---|---|
+| 启用守护 | `enabled` | —（原本靠 cron） | 1 |
+| 检测周期（秒） | `interval` | cron `*/30 * * * *` | 1800 |
+| 开机启动延迟 | `startup_delay` | — | 20 |
+| 对端 iperf3 地址 | `peer_ip` | `PEER_IP` | 10.10.10.2 |
+| 延迟探测目标 | `ping_ip` | `PING_IP` | 10.5.5.1 |
+| iperf3 端口 | `port` | `PORT` | 5201 |
+| 单次测速时长 | `duration` | `DURATION` | 3 |
+| 最低速率阈值 | `threshold` | `THRESHOLD` | 15 |
+| 最大延迟阈值 | `rtt_max` | `RTT_MAX` | 200 |
+| 参与 RTT 判定 | `rtt_check` | —（新增开关） | 1 |
+| 重启后等待 | `settle` | `SETTLE` | 40 |
+| 单轮最多重启次数 | `max_attempts` | `MAX_ATTEMPTS_PER_CHECK` | 4 |
+| 熔断冷却时间 | `cooldown` | —（新增） | 300 |
+| 隧道服务脚本 | `easytier_init` | 硬编码 `/etc/init.d/easytier` | 同左 |
+| 日志上限（KB） | `log_max_kb` | 1000 行 | 256 |
+
+---
+
+## 四、用之前必须确认的三件事
+
+1. **对端要跑 iperf3 服务端**：`iperf3 -s -p 5201`（或 `-D` 后台常驻）。
+2. **本机要有 iperf3**：编译时已作为依赖自动带上；如果是手动装 ipk，记得 `opkg install iperf3`。
+3. **`ping_ip` 要真的能回 ICMP**。如果对端禁 ping，RTT 恒为超时会被判劣化而反复重启——把「参与 RTT 判定」关掉即可（只看速率）。
+
+---
+
+## 五、命令行（不用网页也能管）
+
+```bash
+/etc/init.d/tunnel-watchdog start|stop|restart|enable|disable
+/usr/sbin/tunnel_watchdog check      # 前台跑一轮检测
+/usr/sbin/tunnel_watchdog trigger    # 异步触发一轮（界面按钮走这条）
+/usr/sbin/tunnel_watchdog status     # 打印状态 JSON
+/usr/sbin/tunnel_watchdog clearlog
+```
+
+运行时文件都在 `/tmp`：`tunnel_watchdog.log` / `.status.json` / `.state` / `.lockdir` / `.failts`。
+
+---
+
+## 六、相比原脚本的改动
+
+- 参数全部 UCI 化，网页可改，不用再改脚本。
+- 从「cron 定时执行」改成 **procd 托管的常驻循环**（异常自动拉起，开机延迟等待网络就绪）。
+- 新增 `/tmp/tunnel_watchdog.status.json` 供前端展示（原脚本只有日志）。
+- **测不出结果时按「不可达」跳过本轮**，不再当成 0 Mbps 去触发重启（原逻辑遇到 iperf3 被 kill/超时会误判）。
+- 新增熔断冷却，避免对端长期异常时每分钟重启一次。
+- 重启的是可配置的服务脚本，不再只认 easytier。
+
+---
+
+## 七、排错
+
+| 现象 | 处理 |
+|---|---|
+| 菜单里没有「隧道守护」 | `ls /usr/share/luci/menu.d/` 确认 json 在；`/etc/init.d/rpcd restart`；强制刷新浏览器 |
+| 页面打开报 Permission denied | ACL 未加载，`/etc/init.d/rpcd restart`；确认 `/usr/share/rpcd/acl.d/luci-app-tunnel-watchdog.json` 存在 |
+| 状态页一直「未运行」 | `uci get tunnel_watchdog.settings.enabled`；`logread -e tunnel-watchdog` |
+| 日志里「未安装 iperf3」 | `opkg install iperf3` |
+| 日志里「对端不可达」 | 对端 iperf3 服务端没起，或 `peer_ip`/`port` 不对，或 EasyTier 隧道没通 |
+| 反复重启 | 看 `threshold` 是否设太高、`ping_ip` 是否不回 ICMP |

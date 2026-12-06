@@ -1,0 +1,7 @@
+*.ipk
+*.bak
+*~
+.DS_Store
+Thumbs.db
+/build/
+/tmp/

@@ -1,0 +1,340 @@
+#!/bin/sh
+# ============================================================
+# tunnel_watchdog - EasyTier 隧道速度/延迟看门狗
+# 配置文件：/etc/config/tunnel_watchdog
+# 图形界面：LuCI -> 服务 -> 隧道守护
+# 用法：tunnel_watchdog {daemon|check|trigger|status|clearlog}
+# ============================================================
+
+CONF=tunnel_watchdog
+SEC=settings
+
+LOG=/tmp/tunnel_watchdog.log
+LOCK=/tmp/tunnel_watchdog.lockdir
+STATE=/tmp/tunnel_watchdog.state
+STATUS=/tmp/tunnel_watchdog.status.json
+TRIGGER=/tmp/tunnel_watchdog.trigger
+FAILTS=/tmp/tunnel_watchdog.failts
+PIDFILE=/var/run/tunnel_watchdog.pid
+
+# ---------- 配置读取 ----------
+cfg() {
+	local v
+	v=$(uci -q get "$CONF.$SEC.$1" 2>/dev/null)
+	[ -n "$v" ] || v="$2"
+	printf '%s' "$v"
+}
+
+clean_msg() {
+	printf '%s' "$1" | tr -d '"\\' | tr '\n\r' '  ' | cut -c1-160
+}
+
+# ---------- 日志 ----------
+log() {
+	local max sz
+	max=$(cfg log_max_kb 256)
+	if [ -f "$LOG" ]; then
+		sz=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+		if [ "$sz" -gt $(( max * 1024 )) ]; then
+			tail -n 300 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+		fi
+	fi
+	printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
+}
+
+# ---------- 状态文件（供 LuCI 读取） ----------
+set_status() {
+	local s v r m
+	s=$1; v=$2; r=$3; m=$(clean_msg "$4")
+	[ -n "$v" ] || v="-"
+	[ -n "$r" ] || r="-"
+	printf '{"state":"%s","speed":"%s","rtt":"%s","msg":"%s","ts":%s}\n' \
+		"$s" "$v" "$r" "$m" "$(date +%s)" > "$STATUS.tmp" 2>/dev/null \
+		&& mv "$STATUS.tmp" "$STATUS"
+}
+
+gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 > b+0)}'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 < b+0)}'; }
+
+# ---------- 测速 ----------
+# 返回： Mbps 数值 / -1 对端不可达或测不出结果 / -2 缺少 iperf3
+measure_speed() {
+	command -v iperf3 >/dev/null 2>&1 || { echo -2; return; }
+	local err out rate num unit
+	err=$(mktemp)
+
+	if command -v timeout >/dev/null 2>&1; then
+		out=$(timeout 15 iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
+	else
+		out=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
+	fi
+
+	# 无任何输出（连接失败 / 被 timeout 杀掉 / 服务端在重启）→ 视为不可达，本轮跳过
+	[ -n "$out" ] || { rm -f "$err"; echo -1; return; }
+	rm -f "$err"
+
+	rate=$(printf '%s\n' "$out" | awk '/receiver/ {print $(NF-2), $(NF-1); exit}')
+	[ -n "$rate" ] || { echo 0; return; }
+	num=${rate%% *}
+	unit=${rate##* }
+	case "$num" in ''|*[!0-9.]*) echo 0; return;; esac
+	case "$unit" in
+		Gbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v*1000}' ;;
+		Mbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v}' ;;
+		Kbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v/1000}' ;;
+		*) echo 0 ;;
+	esac
+}
+
+# ---------- 测延迟 ----------
+measure_rtt() {
+	local p
+	p=$(timeout 8 ping -c 3 -W 2 -q "$PING_IP" 2>/dev/null)
+	printf '%s' "$p" | grep -q 'min/avg/max' || { echo 9999; return; }
+	printf '%s\n' "$p" | sed -n 's#.*min/avg/max[^=]*=[[:space:]]*[0-9.]*/\([0-9.]*\)/.*#\1#p' | head -n 1
+}
+
+# ---------- 重启目标服务 ----------
+restart_target() {
+	local init
+	init=$(cfg easytier_init /etc/init.d/easytier)
+	if [ ! -x "$init" ]; then
+		log "找不到服务脚本 $init，无法重启"
+		return 1
+	fi
+	log "重启隧道服务：$init"
+	"$init" stop  >>"$LOG" 2>&1
+	sleep 2
+	"$init" start >>"$LOG" 2>&1
+	sleep "$SETTLE"
+	return 0
+}
+
+unlock() {
+	rmdir "$LOCK" 2>/dev/null
+	trap - EXIT INT TERM
+}
+
+# ---------- 单轮检测（原脚本 check 逻辑） ----------
+run_check() {
+	PEER_IP=$(cfg peer_ip 10.10.10.2)
+	PING_IP=$(cfg ping_ip 10.5.5.1)
+	PORT=$(cfg port 5201)
+	DURATION=$(cfg duration 3)
+	THRESHOLD=$(cfg threshold 15)
+	RTT_MAX=$(cfg rtt_max 200)
+	SETTLE=$(cfg settle 40)
+	ATTEMPTS=$(cfg max_attempts 4)
+
+	case "$ATTEMPTS" in ''|*[!0-9]*) ATTEMPTS=4 ;; esac
+	[ "$ATTEMPTS" -ge 1 ] || ATTEMPTS=1
+
+	COOLDOWN=$(cfg cooldown 300)
+	case "$COOLDOWN" in ''|*[!0-9]*) COOLDOWN=300 ;; esac
+	RTT_CHECK=$(cfg rtt_check 1)
+
+	# 熔断冷却：上轮彻底失败后，冷却期内不再反复重启
+	if [ "$COOLDOWN" -gt 0 ] && [ -f "$FAILTS" ]; then
+		_last=$(cat "$FAILTS" 2>/dev/null || echo 0)
+		case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
+		if [ $(( $(date +%s) - _last )) -lt "$COOLDOWN" ]; then
+			log "上轮熔断冷却中（剩余约 $(( COOLDOWN - ($(date +%s) - _last) ))s），本轮跳过"
+			return 0
+		fi
+	fi
+
+	# 死锁自动清理
+	if [ -d "$LOCK" ]; then
+		local age
+		age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0) ))
+		if [ "$age" -gt 300 ]; then
+			log "发现死锁超过 5 分钟，强行清理"
+			rm -rf "$LOCK"
+		else
+			log "已有检测在运行，跳过本轮"
+			return 0
+		fi
+	fi
+	mkdir "$LOCK" 2>/dev/null || { log "无法创建锁，跳过"; return 0; }
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
+	# ---- 初始采样 ----
+	s1=$(measure_speed)
+	if [ "$s1" = "-2" ]; then
+		log "未安装 iperf3，无法测速"
+		set_status no_tool "-" "$(measure_rtt)" "未安装 iperf3"
+		unlock
+		return 0
+	fi
+	if [ "$s1" = "-1" ]; then
+		log "iperf3 服务端不可达 (可能正在重启或关机)，跳过本轮"
+		set_status unreachable "-" "$(measure_rtt)" "对端 ${PEER_IP}:${PORT} 不可达"
+		unlock
+		return 0
+	fi
+	s2=$(measure_speed)
+	speed=$s1
+	if [ "$s2" != "-1" ] && [ "$s2" != "-2" ] && gt "$s2" "$speed"; then speed=$s2; fi
+	rtt=$(measure_rtt)
+
+	bad=0
+	lt "$speed" "$THRESHOLD" && bad=1
+	if [ "$RTT_CHECK" = "1" ]; then
+		gt "$rtt" "$RTT_MAX" && bad=1
+	fi
+
+	if [ "$bad" = "0" ]; then
+		log "OK  ${speed} Mbps  RTT ${rtt}ms"
+		echo 0 > "$STATE"
+		rm -f "$FAILTS"
+		set_status ok "$speed" "$rtt" "速率与延迟均正常"
+		unlock
+		return 0
+	fi
+
+	# ---- 劣化，连环重试 ----
+	log "劣化  ${speed} Mbps → 进入自动重试修复流程"
+	attempt=1
+	recovered=0
+	while [ "$attempt" -le "$ATTEMPTS" ]; do
+		log "第 ${attempt}/${ATTEMPTS} 次尝试重启"
+		set_status fixing "$speed" "$rtt" "第 ${attempt}/${ATTEMPTS} 次重启修复中"
+		if ! restart_target; then
+			set_status failed "$speed" "$rtt" "找不到隧道服务脚本，修复中止"
+			echo 3 > "$STATE"
+			date +%s > "$FAILTS"
+			unlock
+			return 1
+		fi
+
+		n1=$(measure_speed)
+		if [ "$n1" = "-1" ]; then
+			log "重启后服务端不可达，暂停修复"
+			set_status unreachable "-" "-" "重启后对端不可达，下轮再试"
+			unlock
+			return 1
+		fi
+		n2=$(measure_speed)
+		new_speed=$n1
+		if [ "$n2" != "-1" ] && [ "$n2" != "-2" ] && gt "$n2" "$new_speed"; then new_speed=$n2; fi
+		new_rtt=$(measure_rtt)
+
+		bad=0
+		lt "$new_speed" "$THRESHOLD" && bad=1
+		if [ "$RTT_CHECK" = "1" ]; then
+			gt "$new_rtt" "$RTT_MAX" && bad=1
+		fi
+
+		if [ "$bad" = "0" ]; then
+			log "第 ${attempt} 次重启后成功恢复：${new_speed} Mbps  RTT ${new_rtt}ms"
+			echo 0 > "$STATE"
+			rm -f "$FAILTS"
+			set_status recovered "$new_speed" "$new_rtt" "第 ${attempt} 次重启后恢复"
+			recovered=1
+			break
+		fi
+
+		log "第 ${attempt} 次重启后仍劣化：${new_speed} Mbps"
+		speed=$new_speed; rtt=$new_rtt
+		attempt=$((attempt + 1))
+		if [ "$attempt" -le "$ATTEMPTS" ]; then
+			log "等待 10 秒后进行下一次重启..."
+			sleep 10
+		fi
+	done
+
+	if [ "$recovered" -eq 1 ]; then
+		unlock
+		return 0
+	fi
+
+	log "连续 ${ATTEMPTS} 次重启均未能恢复，熔断停机，下个周期再试。"
+	echo 3 > "$STATE"
+	date +%s > "$FAILTS"
+	set_status failed "$speed" "$rtt" "重启 ${ATTEMPTS} 次仍未恢复"
+	unlock
+	return 1
+}
+
+# ---------- 触发一次检测 ----------
+cmd_trigger() {
+	rm -f "$FAILTS"   # 手动检测忽略熔断冷却
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+		: > "$TRIGGER"
+		echo "queued"
+	else
+		( run_check >/dev/null 2>&1 & )
+		echo "started"
+	fi
+}
+
+# ---------- 守护循环 ----------
+cmd_daemon() {
+	echo $$ > "$PIDFILE"
+	log "守护进程启动 (pid $$)"
+
+	local enabled delay interval n idle_logged=0
+	delay=$(cfg startup_delay 20)
+	case "$delay" in ''|*[!0-9]*) delay=20 ;; esac
+	log "等待 ${delay}s 让网络就绪..."
+	sleep "$delay"
+
+	while :; do
+		enabled=$(cfg enabled 1)
+
+		if [ "$enabled" != "1" ]; then
+			if [ "$idle_logged" = "0" ]; then
+				log "守护已停用，待机中"
+				set_status idle "-" "-" "守护已停用"
+				idle_logged=1
+			fi
+			if [ -f "$TRIGGER" ]; then
+				rm -f "$TRIGGER"
+				log "守护已停用，仍执行一次手动检测"
+				run_check
+			fi
+			sleep 5
+			continue
+		fi
+		idle_logged=0
+
+		[ -f "$TRIGGER" ] && rm -f "$TRIGGER"
+		run_check
+
+		# 分段休眠，随时响应“立即检测”
+		interval=$(cfg interval 60)
+		case "$interval" in ''|*[!0-9]*) interval=60 ;; esac
+		[ "$interval" -ge 10 ] || interval=10
+		n=0
+		while [ "$n" -lt "$interval" ]; do
+			sleep 1
+			[ -f "$TRIGGER" ] && break
+			n=$((n + 1))
+		done
+	done
+}
+
+# ---------- 入口 ----------
+case "$1" in
+	daemon)
+		trap 'log "守护进程退出"; set_status stopped "-" "-" "守护进程已停止"; rm -f "$PIDFILE"; exit 0' INT TERM
+		cmd_daemon
+		;;
+	check)
+		run_check
+		;;
+	trigger)
+		cmd_trigger
+		;;
+	status)
+		[ -f "$STATUS" ] && cat "$STATUS" || echo '{}'
+		;;
+	clearlog)
+		: > "$LOG"
+		echo ok
+		;;
+	*)
+		echo "用法: $0 {daemon|check|trigger|status|clearlog}"
+		exit 1
+		;;
+esac
