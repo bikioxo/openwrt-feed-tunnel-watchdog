@@ -64,8 +64,7 @@ define Package/luci-app-tunnel-watchdog/install
 	$(INSTALL_DIR) $(1)/etc/rc.d
 	$(LN) ../init.d/tunnel-watchdog $(1)/etc/rc.d/S95tunnel-watchdog
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/tunnel_watchdog
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/overview_v1_1_13.js $(1)/www/luci-static/resources/view/tunnel_watchdog/overview_v1_1_13.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/settings_v1_1_13.js $(1)/www/luci-static/resources/view/tunnel_watchdog/settings_v1_1_13.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/*.js $(1)/www/luci-static/resources/view/tunnel_watchdog/
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json $(1)/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d

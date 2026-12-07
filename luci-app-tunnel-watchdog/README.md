@@ -345,6 +345,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 输出 | 后台模式的完整输出写 `/tmp/tunnel_watchdog_update.log`（SSH 里 `cat` 就能看）；失败时界面提示里也会给出这条命令。 |
 | 自检 | 用假镜像实测：`apply --bg` 1.5 秒返回 `started`；同步 `apply` 从 1.1.14 升到 1.1.15，旧视图文件被清掉、菜单指向新文件名、ACL 未变时明确打印「不重启 rpcd」；再跑一次输出 `already-latest`；改过 ACL 后正确打印「有变化，稍后重启 rpcd」。 |
 | 注意 | **1.1.14 及更早的网页按钮仍会报这个 timeout**（那时代码就是同步跑的）。升到 1.1.15 这一次请用 SSH：`/usr/sbin/tunnel_watchdog_update apply`，之后按钮就一直可用了。 |
+| 打包修复 | `Makefile` 里装视图 JS 的两行仍写着 `v1_1_13.js`（1.1.12 定下"每次改前端就改文件名"的规矩后，这里没跟着改）——**编固件/装 ipk 会装进旧文件名，菜单却指向新名字**。改用 `*.js` 通配符，以后改名不会再漏。 |
 
 ---
 
