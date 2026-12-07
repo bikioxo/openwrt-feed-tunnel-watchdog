@@ -8,7 +8,8 @@ var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
-var VER    = '1.1.9';
+var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
+var VER    = '1.1.12';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -82,6 +83,28 @@ var LOGLINES = [];
 
 function el(tag, attrs, children) {
 	return E(tag, attrs || {}, children || '');
+}
+
+// 页面上的版本号。先用本文件的版本渲染，再去读后端脚本顶部的 VERSION=：
+// 两处一致就只显示一个号；不一致时把后端号也写出来（哪个文件没换到，一眼看出来）。
+// 这样以后只改后端、不动前端时，界面显示的依然是真正在跑的那个版本。
+function versionNode() {
+	var node = el('span', {}, '插件 v' + VER);
+
+	L.resolveDefault(fs.read(SCRIPT), '').then(function(txt) {
+		var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
+
+		if (!m)
+			return;
+
+		node.textContent = (m[1] === VER)
+			? '插件 v' + VER
+			: '插件 v' + VER + ' · 后端 ' + m[1];
+
+		node.setAttribute('title', '前端 ' + VER + ' / 后端 ' + m[1]);
+	}).catch(function() {});
+
+	return node;
 }
 
 // 保存过程逐步写到页面上，出问题截图即可定位（浏览器控制台不好取证）
@@ -374,8 +397,11 @@ return view.extend({
 
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
-			el('div', { 'class': 'cbi-map-descr' },
-				'改完点「保存并应用」：直接写入 /etc/config 并通知守护进程重载，不重启进程、不断当前检测。（插件 v' + VER + '）'),
+			el('div', { 'class': 'cbi-map-descr' }, [
+				'改完点「保存并应用」：直接写入 /etc/config 并通知守护进程重载，不重启进程、不断当前检测。（',
+				versionNode(),
+				'）'
+			]),
 
 			this.value('enabled', '1') === '1' ? '' : el('div', {
 				'class': 'alert-message warning',

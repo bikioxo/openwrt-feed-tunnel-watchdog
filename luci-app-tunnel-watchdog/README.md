@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.11-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.12-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -294,6 +294,15 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 想彻底不运行 | `/etc/init.d/tunnel-watchdog disable` 后重启（不建立 `/etc/rc.d` 链），或刷机时不在 menuconfig 里选该包。 |
 | 注意 | `/etc/config/tunnel_watchdog` 是 conffile。**已在用旧配置的设备刷机后仍会保留原来的 `enabled` 值**，新默认值只对全新安装/删除过该文件的设备生效。 |
 | 文档 | 修正「参数设置页」一段过时描述（还写着用 LuCI 原生底部栏、保存后自动重载服务，那是 1.1.0 的行为）。 |
+
+## 六之十四、1.1.12 变更记录（界面版本号自动跟随后端）
+
+| 类型 | 内容 |
+|---|---|
+| 改进 | 页面上的版本号不再是一个写死在 JS 里的常量：渲染时先用本文件的版本，再**纯文本读取** `/usr/sbin/tunnel_watchdog` 顶部的 `VERSION=`（`fs.read`，不执行任何命令）。两处一致只显示 `插件 v1.1.12`；不一致则显示 `插件 v1.1.12 · 后端 1.1.11`，并把明细放进鼠标悬停提示。以后只更新后端、不动前端时，界面显示的依然是真正在跑的版本。 |
+| 版本对齐 | `PKG_VERSION` / 后端 `VERSION` / 前端 `VER` 三者统一为 **1.1.12**。 |
+| 命名约定 | 视图文件名改为带完整版本号：`settings_v1_1_12.js` / `overview_v1_1_12.js`（此前是 `_v19` 这种简写，11 之后容易读错）。目的仍是绕开 LuCI 静态资源 `?v=` 取自固件版本所导致的浏览器缓存，**每次改前端必须同时改文件名与 `menu.d` 的 path**。 |
+| 验证 | Node 桩环境实跑两页：后端为 1.1.11 时 span 文本 = `插件 v1.1.12 · 后端 1.1.11`；后端也是 1.1.12 时为 `插件 v1.1.12`；保存/校验/四个按钮调用均正常。 |
 
 ---
 

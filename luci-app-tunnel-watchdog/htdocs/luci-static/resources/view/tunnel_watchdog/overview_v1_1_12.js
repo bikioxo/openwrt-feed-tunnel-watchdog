@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.9';
+var VER    = '1.1.12';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -68,6 +68,27 @@ function numOrDash(v, unit, dashAt) {
 	if (dashAt != null && f >= dashAt)
 		return '超时';
 	return f.toFixed(f % 1 === 0 ? 0 : (f < 10 ? 2 : 1)) + (unit || '');
+}
+
+// 先用本文件的版本渲染，再读后端脚本顶部的 VERSION=（纯文本读取，不执行）。
+// 一致就只显示一个号，不一致时把后端号一并写出——哪个文件没换到一眼可辨。
+function versionNode() {
+	var node = E('span', {}, '插件 v' + VER);
+
+	L.resolveDefault(fs.read(SCRIPT), '').then(function(txt) {
+		var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
+
+		if (!m)
+			return;
+
+		node.textContent = (m[1] === VER)
+			? '插件 v' + VER
+			: '插件 v' + VER + ' · 后端 ' + m[1];
+
+		node.setAttribute('title', '前端 ' + VER + ' / 后端 ' + m[1]);
+	}).catch(function() {});
+
+	return node;
 }
 
 return view.extend({
@@ -176,7 +197,11 @@ return view.extend({
 
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
-			E('div', { 'class': 'cbi-map-descr' }, '按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。（插件 v' + VER + '）'),
+			E('div', { 'class': 'cbi-map-descr' }, [
+				'按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。（',
+				versionNode(),
+				'）'
+			]),
 
 			banner,
 
