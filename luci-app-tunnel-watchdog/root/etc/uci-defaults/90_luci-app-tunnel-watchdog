@@ -1,7 +1,10 @@
 #!/bin/sh
-# 首次启动初始化：
-# 1) 自动识别常见的 EasyTier 服务脚本名，避免因默认路径不存在而误停用守护
-# 2) 一个都找不到时才停用守护，避免空转重启一个不存在的服务
+# 首次启动初始化：自动识别常见的 EasyTier 服务脚本名并写进配置。
+#
+# 注意：这里**不再**自动把 enabled 改成 0。
+# 早期版本「找不到服务脚本就停用守护」会在升级刷机后反复触发，
+# 结果是配置里悄悄留下 option enabled '0' —— 界面看着正常，守护却永远不启动。
+# 现在只在日志里提示，是否启用完全交给用户与界面。
 
 [ -f /etc/config/tunnel_watchdog ] || exit 0
 
@@ -9,23 +12,22 @@ cur=$(uci -q get tunnel_watchdog.settings.easytier_init)
 found=''
 
 for name in easytier easytier-core easytier-ng easytier-client easytier-server; do
-	if [ -x "/etc/init.d/$name" ]; then
-		found="/etc/init.d/$name"
-		break
-	fi
+	[ -f "/etc/init.d/$name" ] || continue
+	# 少数包的 init 脚本会丢失可执行位，顺手补上
+	[ -x "/etc/init.d/$name" ] || chmod 755 "/etc/init.d/$name" 2>/dev/null
+	[ -x "/etc/init.d/$name" ] || continue
+	found="/etc/init.d/$name"
+	break
 done
 
-if [ -n "$found" ]; then
-	[ "$cur" = "$found" ] || {
-		uci -q set tunnel_watchdog.settings.easytier_init="$found"
-		uci -q commit tunnel_watchdog
-	}
+if [ -z "$found" ]; then
+	logger -t tunnel-watchdog "未找到 EasyTier 服务脚本，请在「参数设置 → 隧道服务脚本」中填写实际路径"
 	exit 0
 fi
 
-if [ -z "$cur" ] || [ ! -x "$cur" ]; then
-	uci -q set tunnel_watchdog.settings.enabled='0'
+[ "$cur" = "$found" ] || {
+	uci -q set tunnel_watchdog.settings.easytier_init="$found"
 	uci -q commit tunnel_watchdog
-fi
+}
 
 exit 0

@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.2-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.3-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -195,6 +195,19 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 修 BUG | 配置节不存在时先 `uci.add(CONFIG,'settings','settings')`。LuCI 的 `uci.set()` 有守卫：节不存在或未 `load()` 过会**静默丢弃**改动，表现为「点了没反应」。 |
 | 改进 | `uci-defaults` 自动识别 `easytier` / `easytier-core` / `easytier-ng` / `easytier-client` / `easytier-server`，只有全都找不到才停用守护。`tunnel_watchdog enable` 与 `restart_target()` 也用同一套兜底，脚本名不同不再导致「永远不修复」。 |
 | 提示 | 升级后必须**强制刷新浏览器**（`Ctrl+Shift+R`）：LuCI 资源的 `?v=` 取自固件构建版本，换 JS 不会改变 URL，不清缓存会一直跑旧代码。 |
+
+---
+
+## 六之五、1.1.3 变更记录（真正的转圈元凶）
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG（关键） | `settings.js` 里 `fs.exec(INIT, ['restart'])` 用到的 `INIT` **从来没有定义过**。点「保存并应用」走到最后一步必然抛 `ReferenceError: INIT is not defined`，前端表现为按钮一直转圈 + 报「保存失败」。本版补上 `INIT = '/etc/init.d/tunnel-watchdog'`。 |
+| 修 BUG | `uci-defaults` 不再在「找不到 EasyTier 脚本」时把 `enabled` 改成 `0`。旧逻辑每次刷机都执行一遍，留下 `option enabled '0'`，导致守护永远不启动、界面却看不出异常。现在只在 `logread` 里提示。识别逻辑也放宽为按文件存在判断并顺手补执行位。 |
+| 加固 | 设置页与概览页都直接重写 `addFooter()` 返回空片段，**不依赖** `handle* = null` 的版本行为差异，从根上不会再出现第二排按钮。 |
+| 改进 | 两个页面标题下都显示**插件版本号**，一眼就能确认路由器上跑的是哪一版 JS（判断固件是否真的更新了）。 |
+| 改进 | 设置页在 `enabled=0` 时顶部显示黄色提示条；保存时若勾选了「启用守护」，会顺手 `/etc/init.d/tunnel-watchdog enable` 保证开机自启。 |
+| 改进 | 重启守护失败时弹黄色告警并带上 `stderr`，不再吞掉错误。 |
 
 ---
 

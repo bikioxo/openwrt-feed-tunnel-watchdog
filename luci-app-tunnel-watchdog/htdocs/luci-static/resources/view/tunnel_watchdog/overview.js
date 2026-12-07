@@ -9,6 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
+var VER    = '1.1.3';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -74,6 +75,11 @@ return view.extend({
 	handleSave: null,
 	handleSaveApply: null,
 	handleReset: null,
+
+	// 纯展示页，框架底部栏一律不生成（双保险，不怕 LuCI 版本差异）
+	addFooter: function() {
+		return E([]);
+	},
 
 	load: function() {
 		return Promise.all([
@@ -149,7 +155,7 @@ return view.extend({
 
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
-			E('div', { 'class': 'cbi-map-descr' }, '按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。'),
+			E('div', { 'class': 'cbi-map-descr' }, '按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。（插件 v' + VER + '）'),
 
 			banner,
 

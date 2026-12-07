@@ -6,6 +6,8 @@
 
 var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
+var INIT   = '/etc/init.d/tunnel-watchdog';
+var VER    = '1.1.3';
 
 var FIELDS = [
 	{
@@ -89,6 +91,12 @@ return view.extend({
 	handleSaveApply: null,
 	handleReset: null,
 
+	// 双保险：有些 LuCI 版本按 handle* 是否「存在」来判断（而不是看值），
+	// 这里直接让框架的底部栏返回空片段，页面就只剩本视图自己画的那一排按钮。
+	addFooter: function() {
+		return E([]);
+	},
+
 	load: function() {
 		return uci.load(CONFIG);
 	},
@@ -164,13 +172,28 @@ return view.extend({
 
 		return uci.save()
 			.then(function() { return uci.apply(30); })
-			.then(function() { return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null); })
 			.then(function() {
-				ui.addNotification(null, E('p', {},
-					'配置已保存并生效，守护进程已按新参数重启'), 'success');
+				// 勾了「启用守护」就顺手保证开机自启（rc.d 链）
+				if (v.enabled !== '1')
+					return null;
 
-				// 1.5 秒后刷新页面，让表单显示真正落盘的值
-				window.setTimeout(function() { location.reload(); }, 1500);
+				return L.resolveDefault(fs.exec(INIT, [ 'enable' ]), null);
+			})
+			.then(function() {
+				return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), { code: -1, stderr: '' });
+			})
+			.then(function(r) {
+				var warn = '';
+
+				if (r && r.code !== 0)
+					warn = '，但守护进程重启失败：' +
+						(((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
+
+				ui.addNotification(null, E('p', {},
+					'配置已保存并生效' + (warn || '，守护进程已按新参数重启')), warn ? 'warning' : 'success');
+
+				// 稍等再刷新，让表单显示真正落盘的值
+				window.setTimeout(function() { location.reload(); }, 1200);
 			})
 			.catch(function(e) {
 				ui.addNotification(null, E('p', {},
@@ -267,7 +290,12 @@ return view.extend({
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
 			el('div', { 'class': 'cbi-map-descr' },
-				'改完点「保存并应用」：写入 /etc/config 并立即重启守护进程。参数与原脚本顶部的常量一一对应。'),
+				'改完点「保存并应用」：写入 /etc/config 并立即重启守护进程。参数与原脚本顶部的常量一一对应。（插件 v' + VER + '）'),
+
+			this.value('enabled', '1') === '1' ? '' : el('div', {
+				'class': 'alert-message warning',
+				'style': 'margin:0 0 1em 0'
+			}, '守护当前处于停用状态。勾选下方「启用守护」并保存，才会开始周期检测。'),
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
