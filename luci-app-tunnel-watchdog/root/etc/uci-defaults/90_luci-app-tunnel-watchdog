@@ -1,10 +1,29 @@
 #!/bin/sh
-# 首次启动初始化：若系统中没有 EasyTier 服务脚本，则默认不启用守护，
-# 避免空转重启一个不存在的服务。用户在 LuCI 里配置后可自行打开。
+# 首次启动初始化：
+# 1) 自动识别常见的 EasyTier 服务脚本名，避免因默认路径不存在而误停用守护
+# 2) 一个都找不到时才停用守护，避免空转重启一个不存在的服务
 
 [ -f /etc/config/tunnel_watchdog ] || exit 0
 
-if [ ! -x /etc/init.d/easytier ]; then
+cur=$(uci -q get tunnel_watchdog.settings.easytier_init)
+found=''
+
+for name in easytier easytier-core easytier-ng easytier-client easytier-server; do
+	if [ -x "/etc/init.d/$name" ]; then
+		found="/etc/init.d/$name"
+		break
+	fi
+done
+
+if [ -n "$found" ]; then
+	[ "$cur" = "$found" ] || {
+		uci -q set tunnel_watchdog.settings.easytier_init="$found"
+		uci -q commit tunnel_watchdog
+	}
+	exit 0
+fi
+
+if [ -z "$cur" ] || [ ! -x "$cur" ]; then
 	uci -q set tunnel_watchdog.settings.enabled='0'
 	uci -q commit tunnel_watchdog
 fi

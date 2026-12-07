@@ -1,5 +1,6 @@
 'use strict';
 'require view';
+'require fs';
 'require ui';
 'require uci';
 
@@ -80,6 +81,14 @@ function el(tag, attrs, children) {
 }
 
 return view.extend({
+	// 本页自己做「保存并应用」，所以显式把框架底部栏关掉。
+	// 否则 luci.js 只要发现视图上有 handleSave 就会再渲染一排按钮，
+	// 而它那排的 handleSaveApply 会再走一次 ui.changes.apply()：
+	// 本页已经 apply 过，第二次没有待应用项，请求永不返回 → 按钮一直转圈。
+	handleSave: null,
+	handleSaveApply: null,
+	handleReset: null,
+
 	load: function() {
 		return uci.load(CONFIG);
 	},
@@ -133,11 +142,10 @@ return view.extend({
 		return null;
 	},
 
-	// 保存只写 /etc/config，不动运行状态。
-	// 「保存并应用」由基类 handleSaveApply 负责：先调本函数保存，
-	// 再走 ui.changes.apply() → /sbin/reload_config → 本包的 reload trigger
-	// 自动重启守护进程。这样只有一个按钮组，且不会重复 apply 导致卡住。
-	handleSave: function() {
+	// 完整走一遍：写 UCI → save（落到设备的 /tmp/.uci）→ apply（提交 + 自动 confirm）
+	// → 重启守护进程。全程直接调 uci/fs 的 RPC，不经过 ui.changes，
+	// 因此不会出现「没有待应用项」导致的无限等待。
+	handleApply: function() {
 		var v = this.collect();
 		var err = this.validate(v);
 
@@ -146,20 +154,33 @@ return view.extend({
 			return Promise.reject(new Error(err));
 		}
 
+		// 配置节不存在时先建，否则 uci.set() 会静默丢弃改动
+		if (!uci.get(CONFIG, SECTION))
+			uci.add(CONFIG, 'settings', 'settings');
+
 		FIELDS.forEach(function(f) {
 			uci.set(CONFIG, SECTION, f.key, v[f.key]);
 		});
 
-		return uci.save().then(function() {
-			ui.addNotification(null, E('p', {}, '配置已保存，点「保存并应用」后生效'), 'info');
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, '保存失败：' + e), 'error');
-			throw e;
-		});
+		return uci.save()
+			.then(function() { return uci.apply(30); })
+			.then(function() { return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null); })
+			.then(function() {
+				ui.addNotification(null, E('p', {},
+					'配置已保存并生效，守护进程已按新参数重启'), 'success');
+
+				// 1.5 秒后刷新页面，让表单显示真正落盘的值
+				window.setTimeout(function() { location.reload(); }, 1500);
+			})
+			.catch(function(e) {
+				ui.addNotification(null, E('p', {},
+					'保存失败：' + (e && e.message ? e.message : e)), 'error');
+				throw e;
+			});
 	},
 
-	// 「重置」= 丢弃未保存的修改，回到 /etc/config 里的值
-	handleReset: function() {
+	// 「放弃修改」= 回到 /etc/config 里已保存的值
+	handleRevert: function() {
 		var self = this;
 
 		FIELDS.forEach(function(f) {
@@ -246,7 +267,7 @@ return view.extend({
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
 			el('div', { 'class': 'cbi-map-descr' },
-				'「保存并应用」写入配置并重载服务；只点「保存」则下轮检测自动使用新参数。'),
+				'改完点「保存并应用」：写入 /etc/config 并立即重启守护进程。参数与原脚本顶部的常量一一对应。'),
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
@@ -266,16 +287,21 @@ return view.extend({
 				])
 			]),
 
-			el('div', { 'class': 'cbi-section' }, [
-				el('h3', {}, '快捷操作'),
-				el('div', { 'class': 'cbi-section-node' }, [
-					el('button', {
-						'class': 'btn cbi-button cbi-button-reset',
-						'click': ui.createHandlerFn(this, 'handleDefaults')
-					}, '填入默认值'),
-					el('div', { 'class': 'cbi-value-description', 'style': 'margin-top:6px' },
-						'只改表单里的内容，仍需点底部「保存并应用」才会写入配置。')
-				])
+			el('div', { 'class': 'cbi-page-actions' }, [
+				el('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, 'handleApply')
+				}, '保存并应用'),
+				' ',
+				el('button', {
+					'class': 'btn cbi-button',
+					'click': ui.createHandlerFn(this, 'handleDefaults')
+				}, '填入默认值'),
+				' ',
+				el('button', {
+					'class': 'btn cbi-button cbi-button-reset',
+					'click': ui.createHandlerFn(this, 'handleRevert')
+				}, '放弃修改')
 			])
 		]);
 

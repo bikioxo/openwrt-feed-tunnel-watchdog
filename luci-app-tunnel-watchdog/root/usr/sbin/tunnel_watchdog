@@ -136,8 +136,21 @@ measure_rtt() {
 
 # ---------- 重启目标服务 ----------
 restart_target() {
-	local init
+	local init name
+
 	init=$(cfg easytier_init /etc/init.d/easytier)
+
+	# 配置的路径不存在时按常见命名兜底，避免因脚本名不同而永远无法修复
+	if [ ! -x "$init" ]; then
+		for name in easytier easytier-core easytier-ng easytier-client easytier-server; do
+			if [ -x "/etc/init.d/$name" ]; then
+				init="/etc/init.d/$name"
+				log "配置的服务脚本不存在，改用 $init"
+				break
+			fi
+		done
+	fi
+
 	if [ ! -x "$init" ]; then
 		log "找不到服务脚本 $init，无法重启"
 		return 1
@@ -340,11 +353,32 @@ cmd_trigger() {
 
 # ---------- 一键启用（界面「启用守护」按钮调用） ----------
 cmd_enable() {
+	local cur found name
+
+	cur=$(cfg easytier_init /etc/init.d/easytier)
+	found=''
+	if [ ! -x "$cur" ]; then
+		for name in easytier easytier-core easytier-ng easytier-client easytier-server; do
+			if [ -x "/etc/init.d/$name" ]; then
+				found="/etc/init.d/$name"
+				break
+			fi
+		done
+		[ -n "$found" ] && uci -q set "$CONF.$SEC.easytier_init=$found"
+	fi
+
 	uci -q set "$CONF.$SEC.enabled=1"
 	uci -q commit "$CONF"
 	/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
 	/etc/init.d/tunnel-watchdog start  >/dev/null 2>&1
-	printf 'enabled\n'
+
+	if [ -n "$found" ]; then
+		printf 'enabled (服务脚本：%s)\n' "$found"
+	elif [ ! -x "$cur" ]; then
+		printf 'enabled (未找到隧道服务脚本，请到参数设置填写实际路径)\n'
+	else
+		printf 'enabled\n'
+	fi
 }
 
 # ---------- 守护循环 ----------

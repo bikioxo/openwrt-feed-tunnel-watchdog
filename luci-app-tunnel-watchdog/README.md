@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.1-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.2-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -183,6 +183,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 说明 | 前端不再自己 `fs.exec` 重启服务：`uci.apply` → `/sbin/reload_config` → 本包 `procd_add_reload_trigger` 会重载实例；即使没触发，守护每轮都重读 uci，参数下一轮自动生效。 |
 | 新增 | 概览页「启用守护」按钮 + `tunnel_watchdog enable` 子命令：一键 `enabled=1` + `enable` + `start`，解决「uci-defaults 因找不到 EasyTier 脚本自动停用」后只能去命令行改的窘境。 |
 | 改进 | 未运行时横幅区分「已停用」与「未运行」；当前参数表在配置读不到时回退到内置默认值，不再全显示「—」。 |
+
+---
+
+## 六之四、1.1.2 变更记录（保存链路重写）
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG | **1.1.1 的做法不成立**：把保存交给框架底部栏后，`ui.changes.apply()` 在本页已 `uci.save()` 的情况下仍可能拿不到待应用项，按钮照样转圈；而且只要设备上残留旧 JS，框架那排会再出现一次。本版改为**页面自己渲染唯一一排按钮**，并把 `handleSave`/`handleSaveApply`/`handleReset` 显式置 `null`，从根上不允许框架再插一排。 |
+| 修 BUG | 保存改为确定的四步：`uci.set` → `uci.save()`（把改动落到设备 `/tmp/.uci`）→ `uci.apply(30)`（提交并自动 `confirm`）→ `/etc/init.d/tunnel-watchdog restart`。不再经 `ui.changes`，不会再出现无限等待；任一步失败都会弹红色提示而不是转圈。 |
+| 修 BUG | 配置节不存在时先 `uci.add(CONFIG,'settings','settings')`。LuCI 的 `uci.set()` 有守卫：节不存在或未 `load()` 过会**静默丢弃**改动，表现为「点了没反应」。 |
+| 改进 | `uci-defaults` 自动识别 `easytier` / `easytier-core` / `easytier-ng` / `easytier-client` / `easytier-server`，只有全都找不到才停用守护。`tunnel_watchdog enable` 与 `restart_target()` 也用同一套兜底，脚本名不同不再导致「永远不修复」。 |
+| 提示 | 升级后必须**强制刷新浏览器**（`Ctrl+Shift+R`）：LuCI 资源的 `?v=` 取自固件构建版本，换 JS 不会改变 URL，不清缓存会一直跑旧代码。 |
 
 ---
 
