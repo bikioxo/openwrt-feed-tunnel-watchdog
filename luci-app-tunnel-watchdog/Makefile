@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-tunnel-watchdog
-PKG_VERSION:=1.1.3
+PKG_VERSION:=1.1.4
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Biki
@@ -63,8 +63,8 @@ define Package/luci-app-tunnel-watchdog/install
 	$(INSTALL_DIR) $(1)/etc/rc.d
 	$(LN) ../init.d/tunnel-watchdog $(1)/etc/rc.d/S95tunnel-watchdog
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/tunnel_watchdog
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/overview.js $(1)/www/luci-static/resources/view/tunnel_watchdog/overview.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/settings.js $(1)/www/luci-static/resources/view/tunnel_watchdog/settings.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/overview_v14.js $(1)/www/luci-static/resources/view/tunnel_watchdog/overview_v14.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/settings_v14.js $(1)/www/luci-static/resources/view/tunnel_watchdog/settings_v14.js
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json $(1)/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d

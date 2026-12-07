@@ -4,7 +4,7 @@
 		"order": 60,
 		"action": {
 			"type": "view",
-			"path": "tunnel_watchdog/overview"
+			"path": "tunnel_watchdog/overview_v14"
 		},
 		"depends": {
 			"acl": [ "luci-app-tunnel-watchdog" ]
@@ -15,7 +15,7 @@
 		"order": 10,
 		"action": {
 			"type": "view",
-			"path": "tunnel_watchdog/overview"
+			"path": "tunnel_watchdog/overview_v14"
 		},
 		"depends": {
 			"acl": [ "luci-app-tunnel-watchdog" ]
@@ -26,7 +26,7 @@
 		"order": 20,
 		"action": {
 			"type": "view",
-			"path": "tunnel_watchdog/settings"
+			"path": "tunnel_watchdog/settings_v14"
 		},
 		"depends": {
 			"acl": [ "luci-app-tunnel-watchdog" ]

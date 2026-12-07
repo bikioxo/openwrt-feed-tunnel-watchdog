@@ -7,7 +7,7 @@
 var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var INIT   = '/etc/init.d/tunnel-watchdog';
-var VER    = '1.1.3';
+var VER    = '1.1.4';
 
 var FIELDS = [
 	{
