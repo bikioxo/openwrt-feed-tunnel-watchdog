@@ -45,6 +45,11 @@ die() {
 	exit 1
 }
 
+has_tool() {
+	command -v wget >/dev/null 2>&1 || command -v uclient-fetch >/dev/null 2>&1 \
+		|| command -v curl >/dev/null 2>&1
+}
+
 # ---------- 下载：按镜像顺序试，成功即止 ----------
 fetch() {
 	local rel="$1" out="$2" base
@@ -56,8 +61,10 @@ fetch() {
 			wget -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
 		elif command -v uclient-fetch >/dev/null 2>&1; then
 			uclient-fetch -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
+		elif command -v curl >/dev/null 2>&1; then
+			curl -fsS -m 20 -o "$out" "$base/$rel" 2>/dev/null
 		else
-			echo "ERR 路由器上既没有 wget 也没有 uclient-fetch"
+			NO_TOOL=1
 			return 2
 		fi
 
@@ -113,6 +120,11 @@ cmd_check() {
 	cur=$(local_version)
 	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
 
+	if ! has_tool; then
+		echo '{"ok":0,"local":"'"$cur"'","error":"本机没有 wget / uclient-fetch / curl"}'
+		return 0
+	fi
+
 	rv=$(remote_version)
 	if [ -z "$rv" ]; then
 		echo '{"ok":0,"local":"'"$cur"'","error":"无法访问 GitHub（所有镜像均失败）"}'
@@ -130,6 +142,8 @@ cmd_apply() {
 
 	cur=$(local_version)
 	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
+
+	has_tool || die "本机没有 wget / uclient-fetch / curl，无法下载"
 
 	mkdir -p "$TMP/js" || die "无法创建临时目录 $TMP"
 
