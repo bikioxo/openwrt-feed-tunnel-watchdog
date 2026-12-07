@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.13-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.14-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -321,6 +321,19 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 界面 | 两个按钮都不经 `ui.createHandlerFn`；检查 30 秒、更新 120 秒各有硬超时，超时也只会提示，不会永久转圈。过程逐行写在页面上（访问哪个镜像、装了哪些文件、结论），失败截图即可定位。 |
 | **首次例外** | 自更新工具本身要靠 1.1.13 才装得上。所以**这一次仍要手工传一次文件**，之后就能用按钮了。 |
 
+## 六之十六、1.1.14 变更记录（勾了「启用守护」却一直显示「空闲待机」）
+
+| 类型 | 内容 |
+|---|---|
+| 现象 | 「参数设置」里勾上「启用守护」并保存，配置确实写进去了（`option enabled '1'`，页面也不再提示停用），但「运行状态」长时间停在 **空闲待机 / 判定说明：守护已停用**，也不做检测。 |
+| 根因 | 旧版守护循环里有个 `reload_pending` 标记：界面每保存一次，就把**下一轮检测整个跳过**，而「跳过」这条路径**不写状态文件**。于是保存后状态文件里留着的仍是上一轮写下的 `idle`，界面每 3 秒轮询读到的都是它 —— 看起来就是"启用了没生效"。更糟的是这个标记会**跨过停用状态残留**：先存一次停用（标记留下）、再存一次启用，启用后的第一轮必然被吞掉，最长要等满一个检测周期（默认 30 分钟）才恢复。 |
+| 修复 | 删掉「跳过一轮」这套逻辑。现在改配置 → **10 秒后立刻按新参数跑一轮**；停用则立刻转待机。 |
+| 新增状态 | `checking`（正在检测…，一轮开始就写，界面不再干等旧状态）、`armed`（参数已更新，10 秒后开始检测）。等待期间每 30 秒刷新一次「下次检测」时间，界面按它显示倒计时 —— 守护是否还活着一眼可见。 |
+| 状态文件 | 新增 `check_ts`（最近一次真正检测完成的时间）与 `next`（下次检测时间）。中间状态不再把上一轮的速率/RTT 覆盖成「—」。 |
+| 开关复核 | 等待期间每 5 秒重读 `enabled`：命令行 `uci set/commit` 不会留重载标记，以前要等满一个周期才生效，现在 5 秒内就跟随。 |
+| 界面 | 「实时状态」多一行 **下次检测**；「最近检测时间」改读 `check_ts`（没测过就是「—」，不再拿待机时间冒充）。若配置里是启用、后台却仍报待机，顶部提示条会直接写「点『重启守护』让配置立即生效」。 |
+| 自检 | 用 Node 桩 + 假 `uci`/`iperf3`/`ping` 实跑了三条路径：停用→启用（立即检测）、保存改参数（10 秒后新轮）、直接改 `enabled=0`（5 秒内转待机），状态与日志均符合预期。 |
+
 ---
 
 ## 七、排错
@@ -334,6 +347,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 更新后界面还是旧版 | 关掉再打开一次页面；仍旧则 `grep \"path\" /usr/share/luci/menu.d/luci-app-tunnel-watchdog.json` 看是否已指向新文件名 |
 | 保存成功但参数没变 | `tail -3 /tmp/tunnel_watchdog.log` 看有没有「检测到配置变更」；没有就是 `/tmp/tunnel_watchdog.req` 写不进去 |
 | 状态页一直「未运行」 | `uci get tunnel_watchdog.settings.enabled`；`logread -e tunnel-watchdog` |
+| 勾了「启用守护」却一直「空闲待机」 | 1.1.13 及更早的已知缺陷（保存后的第一轮会被吞掉，最长等满一个周期）。升级到 1.1.14 即可；临时办法：点一次「重启守护」，或 `uci set tunnel_watchdog.settings.enabled=1; uci commit tunnel_watchdog; /etc/init.d/tunnel-watchdog restart` |
 | 日志里「未安装 iperf3」 | `opkg install iperf3` |
 | 日志里「对端不可达」 | 对端 iperf3 服务端没起，或 `peer_ip`/`port` 不对，或 EasyTier 隧道没通 |
 | 反复重启 | 看 `threshold` 是否设太高、`ping_ip` 是否不回 ICMP |

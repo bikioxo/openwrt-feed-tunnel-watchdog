@@ -8,7 +8,7 @@
 
 # 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
 # 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
-VERSION=1.1.13
+VERSION=1.1.14
 
 CONF=tunnel_watchdog
 SEC=settings
@@ -82,13 +82,51 @@ log() {
 }
 
 # ---------- 状态文件（供 LuCI 读取） ----------
+# 状态文件是单行 JSON，用 sed 取某一个字段（写中间状态时要沿用上一次的数值）
+st_str() { sed -n 's/.*"'"$1"'":"\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -n 1; }
+st_num() { sed -n 's/.*"'"$1"'":\([0-9][0-9]*\).*/\1/p' "$STATUS" 2>/dev/null | head -n 1; }
+
+# 写状态。
+#   state : idle/armed/checking/ok/recovered/fixing/unreachable/no_tool/failed/stopped
+#   speed : 传空字符串表示「沿用上一次的数值」——等待下一轮、正在检测这类中间
+#           状态不该把上一轮测出来的速率抹成「—」，否则界面每次都会闪一下空白。
+#   check_ts : 只有一轮跑完的状态才更新，代表「最近检测时间」。
+# 1.1.14 之前这里每次都把 speed/rtt 覆盖成 "-"，加上等待期间不写状态，
+# 界面就永远停在上一轮的「空闲待机」。
 set_status() {
-	local s v r m
+	local s v r m ts chk
 	s=$1; v=$2; r=$3; m=$(clean_msg "$4")
-	[ -n "$v" ] || v="-"
-	[ -n "$r" ] || r="-"
-	printf '{"state":"%s","speed":"%s","rtt":"%s","msg":"%s","ts":%s}\n' \
-		"$s" "$v" "$r" "$m" "$(date +%s)" > "$STATUS.tmp" 2>/dev/null \
+	ts=$(date +%s)
+
+	[ -n "$v" ] || v=$(st_str speed)
+	[ -n "$v" ] || v='-'
+	[ -n "$r" ] || r=$(st_str rtt)
+	[ -n "$r" ] || r='-'
+
+	chk=$(st_num check_ts)
+	case "$s" in
+		ok|recovered|failed|unreachable|no_tool) chk=$ts ;;
+	esac
+	# 从未测过就保持 0：界面显示「—」，别拿待机时间冒充「最近检测时间」
+	[ -n "$chk" ] || chk=0
+
+	printf '{"state":"%s","speed":"%s","rtt":"%s","msg":"%s","ts":%s,"check_ts":%s,"next":0}\n' \
+		"$s" "$v" "$r" "$m" "$ts" "$chk" > "$STATUS.tmp" 2>/dev/null \
+		&& mv "$STATUS.tmp" "$STATUS"
+}
+
+# 只刷新「下次检测时间」，状态与最近一次结果原样保留。
+# 等待期间每 30 秒调一次，界面靠它显示倒计时，也证明守护进程还活着。
+set_next() {
+	local st sp rt ms ck
+	st=$(st_str state); [ -n "$st" ] || st=armed
+	sp=$(st_str speed); [ -n "$sp" ] || sp='-'
+	rt=$(st_str rtt);   [ -n "$rt" ] || rt='-'
+	ms=$(st_str msg);   [ -n "$ms" ] || ms='等待检测'
+	ck=$(st_num check_ts); [ -n "$ck" ] || ck=0
+
+	printf '{"state":"%s","speed":"%s","rtt":"%s","msg":"%s","ts":%s,"check_ts":%s,"next":%s}\n' \
+		"$st" "$sp" "$rt" "$ms" "$(date +%s)" "$ck" "${1:-0}" > "$STATUS.tmp" 2>/dev/null \
 		&& mv "$STATUS.tmp" "$STATUS"
 }
 
@@ -236,6 +274,10 @@ run_check() {
 	fi
 	mkdir "$LOCK" 2>/dev/null || { log "无法创建锁，跳过"; return 0; }
 	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+	# 先落一个「正在检测」：一轮最长 60 秒，界面不该在旁边干等一个旧状态。
+	# 放在锁之后，前面那些「跳过本轮」的早退分支就不会把它写脏。
+	set_status checking "" "" "正在测速并测量延迟…"
 
 	# ---- 初始采样 ----
 	s1=$(measure_speed)
@@ -433,6 +475,9 @@ cmd_enable() {
 	/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
 	/etc/init.d/tunnel-watchdog start  >/dev/null 2>&1
 
+	# 进程已在运行时 start 是空操作，靠这个标记让它在 1 秒内转成启用
+	date +%s > "$REQ" 2>/dev/null
+
 	if [ -n "$found" ]; then
 		printf 'enabled (服务脚本：%s)\n' "$found"
 	elif [ ! -x "$cur" ]; then
@@ -443,11 +488,20 @@ cmd_enable() {
 }
 
 # ---------- 守护循环 ----------
+# 1.1.14 重写。旧版的毛病：
+#   ① 「配置变更」会把下一轮检测整个跳过（reload_pending），而跳过的这一轮
+#      不写状态文件 —— 于是「勾上启用 + 保存」之后，界面一直停在上一轮的
+#      「空闲待机」，最长要等满一个检测周期（30 分钟）才有新状态，
+#      看起来就像"启用了但没生效"。
+#   ② 这个跳过标记还会跨过「停用」状态残留下来：先存一次停用、再存一次启用，
+#      第一轮必然被吞掉。
+#   现在：改配置 → 10 秒后立刻按新参数跑一轮；等待期间每 30 秒刷新倒计时、
+#   每 5 秒复核开关（命令行 uci 改动没有标记文件也能及时生效）。
 cmd_daemon() {
 	echo $$ > "$PIDFILE"
-	log "守护进程启动 (pid $$)"
+	log "守护进程启动 (pid $$, 后端 $VERSION)"
 
-	local enabled delay interval n idle_logged=0 reload_pending=0
+	local enabled delay interval end remain sec reload_msg idle_logged=0
 	delay=$(cfg_int startup_delay 20 0 3600)
 	log "等待 ${delay}s 让网络就绪..."
 	sleep "$delay"
@@ -455,47 +509,80 @@ cmd_daemon() {
 	while :; do
 		enabled=$(cfg enabled 1)
 
+		# ---------- 停用：待机，只每 5 秒读一次开关 ----------
 		if [ "$enabled" != "1" ]; then
 			if [ "$idle_logged" = "0" ]; then
 				log "守护已停用，待机中"
-				set_status idle "-" "-" "守护已停用"
+				set_status idle "" "" "守护已停用"
 				idle_logged=1
 			fi
+
+			[ -f "$REQ" ] && rm -f "$REQ"
+
 			if [ -f "$TRIGGER" ]; then
 				rm -f "$TRIGGER"
 				log "守护已停用，仍执行一次手动检测"
 				run_check
 			fi
-			# 界面保存后放置的重载标记：立刻重新读配置（含 enabled）
-			[ -f "$REQ" ] && rm -f "$REQ"
+
 			sleep 5
 			continue
 		fi
-		idle_logged=0
 
-		if [ "$reload_pending" = "1" ]; then
-			# 刚被界面改过参数：本轮不额外测速，按新周期重新计时
-			reload_pending=0
-		else
-			[ -f "$TRIGGER" ] && rm -f "$TRIGGER"
-			run_check
+		# ---------- 启用：进来就先跑一轮 ----------
+		if [ "$idle_logged" = "1" ]; then
+			log "守护已启用，立即开始第一轮检测"
+			idle_logged=0
 		fi
 
-		# 分段休眠，随时响应“立即检测”与“配置变更”
+		[ -f "$TRIGGER" ] && rm -f "$TRIGGER"
+		run_check
+
+		# ---------- 周期等待：随时响应「立即检测」/「配置变更」/「停用」 ----------
 		interval=$(cfg_int interval 1800 10 86400)
-		n=0
-		while [ "$n" -lt "$interval" ]; do
-			sleep 1
+		end=$(( $(date +%s) + interval ))
+		set_next "$end"
+
+		sec=0
+		while :; do
+			remain=$(( end - $(date +%s) ))
+			[ "$remain" -le 0 ] && break
+
 			if [ -f "$TRIGGER" ]; then
+				rm -f "$TRIGGER"
+				log "立即检测（手动触发）"
 				break
 			fi
+
 			if [ -f "$REQ" ]; then
 				rm -f "$REQ"
-				log "检测到配置变更，按新参数继续"
-				reload_pending=1
+				if [ "$(cfg enabled 1)" = "1" ]; then
+					reload_msg="检测到配置变更，10 秒后按新参数开始下一轮"
+					log "$reload_msg"
+					set_status armed "" "" "参数已更新，10 秒后开始检测"
+					sleep 10
+				else
+					log "检测到配置已改为停用，转入待机"
+				fi
 				break
 			fi
-			n=$((n + 1))
+
+			sec=$((sec + 1))
+
+			# 每 30 秒刷新一次倒计时（界面靠它判断守护是否还在工作）
+			if [ $(( sec % 30 )) -eq 0 ]; then
+				set_next "$end"
+			fi
+
+			# 每 5 秒复核开关：命令行 uci set/commit 不会留标记文件
+			if [ $(( sec % 5 )) -eq 0 ]; then
+				if [ "$(cfg enabled 1)" != "1" ]; then
+					log "检测到配置已改为停用，转入待机"
+					break
+				fi
+			fi
+
+			sleep 1
 		done
 	done
 }

@@ -9,11 +9,13 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.13';
+var VER    = '1.1.14';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
 	recovered:   [ '已自动恢复', 'success' ],
+	checking:    [ '正在检测…', 'notice' ],
+	armed:       [ '已启用，等待下一轮', 'notice' ],
 	fixing:      [ '正在自动修复', 'warning' ],
 	unreachable: [ '对端不可达', 'warning' ],
 	no_tool:     [ '缺少 iperf3', 'error' ],
@@ -59,6 +61,28 @@ function tail(text, lines) {
 	return arr.join('\n');
 }
 
+// 下次检测时间：后端等待期间每 30 秒刷新一次 next（epoch 秒）。
+// 显示成「时刻（约 N 分钟后）」，界面每 3 秒轮询一次，倒计时自然在走。
+function fmtNext(ts, running) {
+	var t = parseInt(ts, 10);
+
+	if (!t || isNaN(t) || !running)
+		return '—';
+
+	var now = Math.floor(Date.now() / 1000);
+	var left = t - now;
+
+	if (left <= 0)
+		return '即将开始';
+
+	var hm = fmtTime(t).split(' ')[1] || fmtTime(t);
+
+	if (left < 60)
+		return hm + '（' + left + ' 秒后）';
+
+	return hm + '（约 ' + Math.ceil(left / 60) + ' 分钟后）';
+}
+
 function numOrDash(v, unit, dashAt) {
 	if (v == null || v === '' || v === '-')
 		return '—';
@@ -89,6 +113,29 @@ function versionNode() {
 	}).catch(function() {});
 
 	return node;
+}
+
+// 顶部提示条。渲染阶段和轮询刷新共用一份判断，避免两处逻辑走偏。
+function bannerInfo(st, running, enabled) {
+	var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
+
+	if (!running)
+		return {
+			cls: 'warning',
+			txt: (enabled === false)
+				? '守护已停用（配置项 enabled=0），点「启用守护」开启'
+				: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试'
+		};
+
+	// 配置里已启用、后台却还在报「空闲待机」：说明进程没吃到新配置
+	//（旧版本进程，或保存后没被重载）。给一句能直接动手的提示。
+	if (enabled !== false && st.state === 'idle')
+		return {
+			cls: 'warning',
+			txt: '已启用，但后台仍显示待机：点「重启守护」让配置立即生效'
+		};
+
+	return { cls: info[1], txt: info[0] };
 }
 
 return view.extend({
@@ -169,14 +216,11 @@ return view.extend({
 			]);
 		}
 
-		var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
+		var bi = bannerInfo(st, running, this._enabled);
 		var banner = E('div', {
-			'class': 'alert-message ' + (running ? info[1] : 'warning'),
+			'class': 'alert-message ' + bi.cls,
 			'id': 'tw-banner'
-		}, running ? info[0]
-			: (this._enabled === false
-				? '守护已停用（配置项 enabled=0），点「启用守护」开启'
-				: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试'));
+		}, bi.txt);
 
 		var statusTable = E('table', { 'class': 'table' }, [
 			row('守护进程', 'tw-run', running
@@ -184,7 +228,8 @@ return view.extend({
 				: '未运行'),
 			row('当前速率', 'tw-speed', numOrDash(st.speed, ' Mbps')),
 			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
-			row('最近检测时间', 'tw-time', fmtTime(st.ts)),
+			row('最近检测时间', 'tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
+			row('下次检测', 'tw-next', fmtNext(st.next, running)),
 			row('判定说明', 'tw-msg', st.msg || '—')
 		]);
 
@@ -271,6 +316,7 @@ return view.extend({
 	},
 
 	updateDom: function(st, running, logtxt) {
+		this._running = running;
 		this.updateState(st);
 		this.updateRuntime(running, logtxt);
 	},
@@ -279,11 +325,13 @@ return view.extend({
 		var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
 
 		this._state = info;
+		this._raw = st;
 		this.paintBanner();
 
 		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
-		setText('tw-time', fmtTime(st.ts));
+		setText('tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts));
+		setText('tw-next', fmtNext(st.next, this._running === true));
 		setText('tw-msg', st.msg || '—');
 	},
 
@@ -296,26 +344,19 @@ return view.extend({
 		setText('tw-run', running
 			? (idle ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
 			: '未运行');
+		setText('tw-next', fmtNext(this._raw && this._raw.next, running));
 		setText('tw-log', tail(logtxt, 200) || '(暂无日志)');
 	},
 
 	paintBanner: function() {
 		var b = document.getElementById('tw-banner');
-		var info = this._state || [ '等待首次检测', 'notice' ];
-		var running = this._running;
 
 		if (!b)
 			return;
 
-		if (running) {
-			b.className = 'alert-message ' + info[1];
-			b.textContent = info[0];
-			return;
-		}
+		var bi = bannerInfo(this._raw || {}, this._running === true, this._enabled);
 
-		b.className = 'alert-message warning';
-		b.textContent = (this._enabled === false)
-			? '守护已停用（配置项 enabled=0），点「启用守护」开启'
-			: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试';
+		b.className = 'alert-message ' + bi.cls;
+		b.textContent = bi.txt;
 	}
 });

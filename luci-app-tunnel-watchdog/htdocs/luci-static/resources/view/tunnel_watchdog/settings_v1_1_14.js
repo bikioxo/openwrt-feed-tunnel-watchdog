@@ -10,7 +10,7 @@ var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
 var UPD    = '/usr/sbin/tunnel_watchdog_update';  // 检查/执行自更新
-var VER    = '1.1.13';                        // 本文件的版本（前端）
+var VER    = '1.1.14';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -282,8 +282,9 @@ return view.extend({
 				say('⑤ 已通知守护进程重载，1.2 秒后自动刷新');
 				finish();
 				ui.addNotification(null, E('p', {},
-					'已保存。守护进程会在 1 秒内按新参数继续' +
-					(v.enabled === '1' ? '' : '（已停用，进入待机）')), 'success');
+					'已保存。' + (v.enabled === '1'
+						? '守护进程会在 10 秒内按新参数开始一轮检测'
+						: '守护已停用，进程转入待机（不做测速）')), 'success');
 				window.setTimeout(function() { location.reload(); }, 1200);
 			}).catch(function(e) {
 				var m = (e && e.name ? e.name + ': ' : '') + (e && e.message ? e.message : e);
