@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.15-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.16-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -344,8 +344,16 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 重启顺序 | 守护进程重启（procd 托管，安全）先做；`rpcd` **只在 ACL 内容真的变了时**才重启（用 `cmp` 比对），菜单与视图只靠清 `/tmp/luci-indexcache*` 就生效。重启放在结论输出之后，万一进程被带走，结论也已送到对端。 |
 | 输出 | 后台模式的完整输出写 `/tmp/tunnel_watchdog_update.log`（SSH 里 `cat` 就能看）；失败时界面提示里也会给出这条命令。 |
 | 自检 | 用假镜像实测：`apply --bg` 1.5 秒返回 `started`；同步 `apply` 从 1.1.14 升到 1.1.15，旧视图文件被清掉、菜单指向新文件名、ACL 未变时明确打印「不重启 rpcd」；再跑一次输出 `already-latest`；改过 ACL 后正确打印「有变化，稍后重启 rpcd」。 |
-| 注意 | **1.1.14 及更早的网页按钮仍会报这个 timeout**（那时代码就是同步跑的）。升到 1.1.15 这一次请用 SSH：`/usr/sbin/tunnel_watchdog_update apply`，之后按钮就一直可用了。 |
+| 注意 | **1.1.14 及更早的网页按钮仍会报这个 timeout**（那时代码就是同步跑的）。从那一版升到 1.1.15 的**这一次**按钮会报超时、随后被踢回登录页（旧脚本结尾同步重启 rpcd，清掉登录会话），但文件其实已经装好；重新登录后就是 1.1.15。**从 1.1.15 起按钮不再超时、也不会被踢。** |
 | 打包修复 | `Makefile` 里装视图 JS 的两行仍写着 `v1_1_13.js`（1.1.12 定下"每次改前端就改文件名"的规矩后，这里没跟着改）——**编固件/装 ipk 会装进旧文件名，菜单却指向新名字**。改用 `*.js` 通配符，以后改名不会再漏。 |
+
+## 六之十八、1.1.16 变更记录（去掉顶部「发现新版本」通知）
+
+| 类型 | 内容 |
+|---|---|
+| 去掉 | 点「检查更新」时不再往页面顶部弹通知（发现新版本 / 已是最新 / 检查失败）。结果只在「插件更新」区块内的日志与「GitHub 上最新」一行显示。 |
+| 说明 | 页面被踢回登录页是 **1.1.14 的旧更新脚本**结尾同步 `rpcd restart` 清掉了 rpcd 内存里的登录会话；1.1.15 起已改为 ACL 内容真变化才重启，本次 1.1.16 的 ACL 未变，用按钮升级不会再掉线。 |
+| 自检 | Node 桩验证：检查更新后页面通知为 0 条，区块内仍显示「发现新版本」文字；假镜像实测 `apply --bg` 后台安装到 1.1.16。 |
 
 ---
 

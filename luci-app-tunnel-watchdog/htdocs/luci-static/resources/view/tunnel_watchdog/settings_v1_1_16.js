@@ -10,7 +10,7 @@ var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
 var UPD    = '/usr/sbin/tunnel_watchdog_update';  // 检查/执行自更新
-var VER    = '1.1.15';                        // 本文件的版本（前端）
+var VER    = '1.1.16';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -405,7 +405,7 @@ return view.extend({
 				var why = (j && j.error) || (String(r.stderr || '').trim()) || '返回内容无法解析';
 				updSay('✗ ' + why);
 				setText('tw-upd-remote', '检查失败');
-				ui.addNotification(null, E('p', {}, '检查更新失败：' + why), 'error');
+				// 检查结果只写在本区块的日志里，不在页面顶部弹通知
 				return;
 			}
 
@@ -415,13 +415,11 @@ return view.extend({
 				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「立即更新」');
 				bUpd.disabled = false;
 				bUpd.style.opacity = '';
-				ui.addNotification(null, E('p', {}, '发现新版本 v' + j.remote), 'success');
 			}
 			else {
 				updSay('② 已是最新（本机 v' + j.local + '）');
 				bUpd.disabled = true;
 				bUpd.style.opacity = '0.5';
-				ui.addNotification(null, E('p', {}, '已是最新版本 v' + j.local), 'info');
 			}
 		});
 	},
