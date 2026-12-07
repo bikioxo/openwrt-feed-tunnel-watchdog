@@ -5,6 +5,8 @@
 			"file": {
 				"/tmp/tunnel_watchdog.status.json": [ "read" ],
 				"/tmp/tunnel_watchdog.log": [ "read" ],
+				"/tmp/tunnel_watchdog.req": [ "read" ],
+				"/etc/config/tunnel_watchdog": [ "read" ],
 				"/usr/sbin/tunnel_watchdog": [ "exec" ],
 				"/etc/init.d/tunnel-watchdog": [ "exec" ]
 			},
@@ -12,6 +14,8 @@
 		},
 		"write": {
 			"file": {
+				"/etc/config/tunnel_watchdog": [ "write" ],
+				"/tmp/tunnel_watchdog.req": [ "write" ],
 				"/usr/sbin/tunnel_watchdog": [ "exec" ],
 				"/etc/init.d/tunnel-watchdog": [ "exec" ]
 			},

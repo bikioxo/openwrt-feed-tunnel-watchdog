@@ -14,6 +14,7 @@ LOCK=/tmp/tunnel_watchdog.lockdir
 STATE=/tmp/tunnel_watchdog.state
 STATUS=/tmp/tunnel_watchdog.status.json
 TRIGGER=/tmp/tunnel_watchdog.trigger
+REQ=/tmp/tunnel_watchdog.req
 FAILTS=/tmp/tunnel_watchdog.failts
 PIDFILE=/var/run/tunnel_watchdog.pid
 DAEMON_MODE=0
@@ -383,11 +384,13 @@ cmd_save() {
 		/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
 	fi
 
-	# 重启必须放到后台：procd 停旧实例时要等守护进程退出，而它可能正在
-	# iperf3 测速或 wait settle（一轮可达 60 秒）。同步做会把网页那次 exec
-	# RPC 一起拖住，按钮就一直转圈 —— 这正是长期误判为「保存卡死」的根源。
-	# fd 全部重定向，exec 立即拿到 EOF 返回。
-	( sleep 1; /etc/init.d/tunnel-watchdog restart ) </dev/null >/dev/null 2>&1 &
+	# 通知守护进程重载参数（它每秒检查一次这个标记）。
+	# 不再 restart：procd 停旧实例要等它退出，而它可能正在 iperf3 测速或
+	# wait settle（一轮可达 60 秒），同步做就会把调用方一起拖住。
+	date +%s > "$REQ" 2>/dev/null
+
+	# 只有在服务根本没起来的情况下（比如刚装好）才需要 start；已在跑时是空操作
+	( sleep 1; /etc/init.d/tunnel-watchdog start ) </dev/null >/dev/null 2>&1 &
 
 	echo "saved"
 }
@@ -427,7 +430,7 @@ cmd_daemon() {
 	echo $$ > "$PIDFILE"
 	log "守护进程启动 (pid $$)"
 
-	local enabled delay interval n idle_logged=0
+	local enabled delay interval n idle_logged=0 reload_pending=0
 	delay=$(cfg_int startup_delay 20 0 3600)
 	log "等待 ${delay}s 让网络就绪..."
 	sleep "$delay"
@@ -446,20 +449,35 @@ cmd_daemon() {
 				log "守护已停用，仍执行一次手动检测"
 				run_check
 			fi
+			# 界面保存后放置的重载标记：立刻重新读配置（含 enabled）
+			[ -f "$REQ" ] && rm -f "$REQ"
 			sleep 5
 			continue
 		fi
 		idle_logged=0
 
-		[ -f "$TRIGGER" ] && rm -f "$TRIGGER"
-		run_check
+		if [ "$reload_pending" = "1" ]; then
+			# 刚被界面改过参数：本轮不额外测速，按新周期重新计时
+			reload_pending=0
+		else
+			[ -f "$TRIGGER" ] && rm -f "$TRIGGER"
+			run_check
+		fi
 
-		# 分段休眠，随时响应“立即检测”
+		# 分段休眠，随时响应“立即检测”与“配置变更”
 		interval=$(cfg_int interval 1800 10 86400)
 		n=0
 		while [ "$n" -lt "$interval" ]; do
 			sleep 1
-			[ -f "$TRIGGER" ] && break
+			if [ -f "$TRIGGER" ]; then
+				break
+			fi
+			if [ -f "$REQ" ]; then
+				rm -f "$REQ"
+				log "检测到配置变更，按新参数继续"
+				reload_pending=1
+				break
+			fi
 			n=$((n + 1))
 		done
 	done

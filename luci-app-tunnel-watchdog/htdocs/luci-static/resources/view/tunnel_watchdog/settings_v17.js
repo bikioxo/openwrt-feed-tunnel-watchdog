@@ -6,9 +6,9 @@
 
 var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
-var INIT   = '/etc/init.d/tunnel-watchdog';
-var SCRIPT = '/usr/sbin/tunnel_watchdog';
-var VER    = '1.1.6';
+var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
+var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
+var VER    = '1.1.7';
 
 var FIELDS = [
 	{
@@ -83,8 +83,22 @@ function el(tag, attrs, children) {
 	return E(tag, attrs || {}, children || '');
 }
 
+// 把表单值渲成一份完整的 /etc/config/tunnel_watchdog。
+// 1.1.7 起保存就只做「把这份内容写到文件」——一次 file write，纯文件操作：
+// 不碰 uci staging、不碰 ubus 的 config.change 广播、不 exec 任何脚本，
+// 因此不存在任何「等后台服务响应」的环节，也就不可能卡住。
+function buildConfig(v) {
+	var out = [ "config settings 'settings'" ];
+
+	FIELDS.forEach(function(f) {
+		var s = String(v[f.key] == null ? f.def : v[f.key]);
+		out.push("\toption " + f.key + " '" + s.replace(/'/g, "'\\''") + "'");
+	});
+
+	return out.join('\n') + '\n';
+}
+
 // 给任意 Promise 加硬超时：RPC 不返回也不会把按钮永远卡在「转圈」状态。
-// 1.1.5 的核心：整个保存流程只有 1 个 RPC，且被这层兜底，最长 25 秒必有结果。
 function guard(p, ms) {
 	return Promise.race([
 		p.then(function(r) { return r || { code: 0 }; },
@@ -163,10 +177,9 @@ return view.extend({
 		return null;
 	},
 
-	// 1.1.5：整个保存只发 1 个 RPC —— /usr/sbin/tunnel_watchdog save <k=v> ...
-	// 由脚本内部完成 uci revert/set/commit + init enable + init restart。
-	// 不再用 uci.apply：它要同步广播 config.change 并等所有订阅者返回，
-	// 任何一个服务的 reload 卡住，前端就永远等不到结果（就是之前一直转圈的原因）。
+	// 1.1.7：保存 = 两次纯文件写入（写配置 + 放置重载标记），没有任何 exec、
+	// 没有任何 uci apply。守卫进程每秒检查重载标记，读到就按新参数继续，
+	// 所以既不需要重启进程，也不会有「等后台响应」的卡顿。
 	handleApply: function() {
 		var v = this.collect();
 		var err = this.validate(v);
@@ -176,28 +189,32 @@ return view.extend({
 			return Promise.resolve();
 		}
 
-		var args = [ 'save' ];
-		FIELDS.forEach(function(f) { args.push(f.key + '=' + v[f.key]); });
+		var content = buildConfig(v);
 
-		return guard(fs.exec(SCRIPT, args), 12000).then(function(r) {
-			var warn = '';
+		return guard(fs.write(CFGF, content), 10000).then(function(r) {
+			// r 为退出码（0 成功）或 guard 的兜底对象
+			if (r && r.code != null && r.code !== 0)
+				throw new Error(((r.stderr || '').trim()) || ('写入退出码 ' + r.code));
 
-			if (r.code === -2)
-				warn = '，后端未在 12 秒内应答，请刷新页面确认';
-			else if (r.code !== 0)
-				warn = '，写入失败：' + (((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
+			// 回读一次，确认真的落盘（这一步是纯 read，极快）
+			return L.resolveDefault(fs.read(CFGF), '').then(function(txt) {
+				if (String(txt).indexOf("option enabled") === -1)
+					throw new Error('写入后回读校验失败，请检查 ACL 是否允许写 /etc/config');
 
-			ui.addNotification(null, E('p', {}, '配置已保存并应用' +
-				(warn || (v.enabled === '1'
-					? '，守护进程正在后台重启（约 2 秒后自动生效）'
-					: '，守护已停用'))),
-				warn ? 'warning' : 'success');
+				// 放置重载标记：守护进程 1 秒内就会读到新参数
+				return L.resolveDefault(fs.write(REQ, String(Date.now())), null);
+			});
+		}).then(function() {
+			ui.addNotification(null, E('p', {},
+				'已保存。守护进程会在 1 秒内按新参数继续' +
+				(v.enabled === '1' ? '（首轮检测仍在原周期内进行）' : '（已停用，进入待机）')),
+				'success');
 
-			// 稍等再刷新，让表单显示真正落盘的值
-			window.setTimeout(function() { location.reload(); }, 1500);
+			window.setTimeout(function() { location.reload(); }, 1200);
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {},
-				'保存失败：' + (e && e.message ? e.message : e)), 'error');
+				'保存失败：' + (e && e.message ? e.message : e) +
+				'（可用命令行 uci set ... 后 uci commit 手工写入）'), 'error');
 		});
 	},
 
@@ -289,7 +306,7 @@ return view.extend({
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
 			el('div', { 'class': 'cbi-map-descr' },
-				'改完点「保存并应用」：写入 /etc/config 并立即重启守护进程。参数与原脚本顶部的常量一一对应。（插件 v' + VER + '）'),
+				'改完点「保存并应用」：直接写入 /etc/config 并通知守护进程重载，不重启进程、不断当前检测。（插件 v' + VER + '）'),
 
 			this.value('enabled', '1') === '1' ? '' : el('div', {
 				'class': 'alert-message warning',

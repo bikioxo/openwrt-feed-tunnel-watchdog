@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.3-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.7-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -243,6 +243,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 改进 | 概览页「重启守护」不再回等 exec（同样会被 settle 阻塞），点了立刻提示并在完成后自动刷新。 |
 | 提示 | 你的日志显示看门狗本身工作正常：`劣化 2.05 Mbps → 重启 easytier → 恢复 63.10 Mbps`，说明 EasyTier 链路确实会掉速、脚本确实修回来了。 |
 
+## 六之九、1.1.7 变更记录（保存彻底不经过 exec / uci apply）
+
+| 类型 | 内容 |
+|---|---|
+| 根因 | 前几版不管怎么绕，保存终究要 `exec` 一个脚本或走 `uci apply`，那条链路只要有一环慢/不回，按钮就一直转圈（`ui.createHandlerFn` 会一直等着 promise 落定）。 |
+| 重写 | 「保存并应用」现在只做 **两次纯文件写入**：`fs.write('/etc/config/tunnel_watchdog', 完整配置)` + `fs.write('/tmp/tunnel_watchdog.req', 时间戳)`。**不 exec、不 uci.apply、不 restart**，写完还回读一次做校验。理论上不存在能卡住的动作。 |
+| 后端 | 守护进程分段休眠里检查 `/tmp/tunnel_watchdog.req`：读到就重读配置、按新周期继续（不会因为保存而额外跑一轮测速）。 |
+| 后端 | `start_service()` 改为**始终把实例交给 procd**，`enabled=0` 时守护进程进入「待机」而不是不启动。这样「启用/停用」只改配置文件就立刻生效，**永远不需要重启服务**——这也是能彻底砍掉 restart 的前提。 |
+| 界面 | 概览页四个按钮全部「发出即返回」，不再等后台（后台可能在测速/等 settle，最长一分钟）。待机时「守护进程」显示「运行中（待机，已停用检测）」。 |
+| ACL | 新增 `/etc/config/tunnel_watchdog` 写权限、`/tmp/tunnel_watchdog.req` 读写权限。**这一版必须同时更新 acl.d，否则保存会报 Permission denied**。 |
+| 自检 | 标题下印「插件 v1.1.7」；点保存应在 **1 秒内**弹绿色提示并自动刷新。命令行等价验证：`tail -3 /tmp/tunnel_watchdog.log` 出现「检测到配置变更，按新参数继续」。 |
+
 ---
 
 ## 七、排错
@@ -251,6 +263,8 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 |---|---|
 | 菜单里没有「隧道守护」 | `ls /usr/share/luci/menu.d/` 确认 json 在；`/etc/init.d/rpcd restart`；强制刷新浏览器 |
 | 页面打开报 Permission denied | ACL 未加载，`/etc/init.d/rpcd restart`；确认 `/usr/share/rpcd/acl.d/luci-app-tunnel-watchdog.json` 存在 |
+| 保存提示 Permission denied | ACL 里没有 `/etc/config/tunnel_watchdog` 的 write 权限（1.1.7 起才有）。用新版 acl.d 覆盖后 `/etc/init.d/rpcd restart` |
+| 保存成功但参数没变 | `tail -3 /tmp/tunnel_watchdog.log` 看有没有「检测到配置变更」；没有就是 `/tmp/tunnel_watchdog.req` 写不进去 |
 | 状态页一直「未运行」 | `uci get tunnel_watchdog.settings.enabled`；`logread -e tunnel-watchdog` |
 | 日志里「未安装 iperf3」 | `opkg install iperf3` |
 | 日志里「对端不可达」 | 对端 iperf3 服务端没起，或 `peer_ip`/`port` 不对，或 EasyTier 隧道没通 |

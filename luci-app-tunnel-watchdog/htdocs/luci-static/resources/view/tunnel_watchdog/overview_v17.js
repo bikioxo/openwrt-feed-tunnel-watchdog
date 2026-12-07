@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.6';
+var VER    = '1.1.7';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -90,42 +90,38 @@ return view.extend({
 		]);
 	},
 
+	// 以下按钮一律「发出即返回」：不让按钮等后台（后端可能在测速、等 settle，
+	// 一次可达 60 秒，等它就会看到转圈）。结果靠 3/10 秒轮询自动反映到页面上。
 	handleCheck: function() {
-		return fs.exec(SCRIPT, [ 'trigger' ]).then(function(r) {
-			ui.addNotification(null, E('p', {}, (r && r.stdout ? r.stdout.trim() : '已触发') + '，正在检测…'), 'info');
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, '触发失败：' + e), 'error');
-		});
+		L.resolveDefault(fs.exec(SCRIPT, [ 'trigger' ]), null);
+		ui.addNotification(null, E('p', {},
+			'已请求立即检测，几十秒后状态与日志会自动更新'), 'info');
+		return Promise.resolve();
 	},
 
 	handleEnable: function() {
-		return fs.exec(SCRIPT, [ 'enable' ]).then(function() {
-			ui.addNotification(null, E('p', {},
-				'已启用并启动守护，首轮检测会在「开机启动延迟」之后开始'), 'success');
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, '启用失败：' + e), 'error');
+		L.resolveDefault(fs.exec(SCRIPT, [ 'enable' ]), null).then(function() {
+			window.setTimeout(function() { location.reload(); }, 2000);
 		});
+		ui.addNotification(null, E('p', {},
+			'已启用守护，约 2 秒后页面自动刷新'), 'success');
+		return Promise.resolve();
 	},
 
-	// 重启要等旧守护退出，若它正在测速/等 settle，最长会阻塞一分钟。
-	// 不回等这个 exec，按钮立刻解锁，完成后再刷新页面。
 	handleRestart: function() {
-		ui.addNotification(null, E('p', {}, '正在后台重启守护进程，完成后页面会自动刷新'), 'info');
-
 		L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null).then(function() {
-			window.setTimeout(function() { location.reload(); }, 800);
+			window.setTimeout(function() { location.reload(); }, 2500);
 		});
-
+		ui.addNotification(null, E('p', {},
+			'已请求重启守护进程，完成后页面自动刷新（若正在测速，最长约 1 分钟）'), 'info');
 		return Promise.resolve();
 	},
 
 	handleClear: function() {
-		return fs.exec(SCRIPT, [ 'clearlog' ]).then(function() {
-			setText('tw-log', '(日志已清空)');
-			ui.addNotification(null, E('p', {}, '日志已清空'), 'success');
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, '清空失败：' + e), 'error');
-		});
+		L.resolveDefault(fs.exec(SCRIPT, [ 'clearlog' ]), null);
+		setText('tw-log', '(日志已清空)');
+		ui.addNotification(null, E('p', {}, '日志已清空'), 'success');
+		return Promise.resolve();
 	},
 
 	render: function(data) {
@@ -162,7 +158,9 @@ return view.extend({
 				: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试'));
 
 		var statusTable = E('table', { 'class': 'table' }, [
-			row('守护进程', 'tw-run', running ? '运行中（procd 托管）' : '未运行'),
+			row('守护进程', 'tw-run', running
+				? (st.state === 'idle' ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
+				: '未运行'),
 			row('当前速率', 'tw-speed', numOrDash(st.speed, ' Mbps')),
 			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
 			row('最近检测时间', 'tw-time', fmtTime(st.ts)),
@@ -268,7 +266,11 @@ return view.extend({
 		this._running = running;
 		this.paintBanner();
 
-		setText('tw-run', running ? '运行中（procd 托管）' : '未运行');
+		var idle = !!(this._state && this._state[0] === '空闲待机');
+
+		setText('tw-run', running
+			? (idle ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
+			: '未运行');
 		setText('tw-log', tail(logtxt, 200) || '(暂无日志)');
 	},
 
