@@ -383,7 +383,12 @@ cmd_save() {
 		/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
 	fi
 
-	/etc/init.d/tunnel-watchdog restart >/dev/null 2>&1
+	# 重启必须放到后台：procd 停旧实例时要等守护进程退出，而它可能正在
+	# iperf3 测速或 wait settle（一轮可达 60 秒）。同步做会把网页那次 exec
+	# RPC 一起拖住，按钮就一直转圈 —— 这正是长期误判为「保存卡死」的根源。
+	# fd 全部重定向，exec 立即拿到 EOF 返回。
+	( sleep 1; /etc/init.d/tunnel-watchdog restart ) </dev/null >/dev/null 2>&1 &
+
 	echo "saved"
 }
 

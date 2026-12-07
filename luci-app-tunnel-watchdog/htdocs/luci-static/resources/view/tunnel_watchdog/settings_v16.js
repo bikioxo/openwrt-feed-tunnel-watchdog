@@ -8,7 +8,7 @@ var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var SCRIPT = '/usr/sbin/tunnel_watchdog';
-var VER    = '1.1.5';
+var VER    = '1.1.6';
 
 var FIELDS = [
 	{
@@ -179,20 +179,22 @@ return view.extend({
 		var args = [ 'save' ];
 		FIELDS.forEach(function(f) { args.push(f.key + '=' + v[f.key]); });
 
-		return guard(fs.exec(SCRIPT, args), 25000).then(function(r) {
+		return guard(fs.exec(SCRIPT, args), 12000).then(function(r) {
 			var warn = '';
 
 			if (r.code === -2)
-				warn = '，请求仍在上游执行，请几秒后刷新确认';
+				warn = '，后端未在 12 秒内应答，请刷新页面确认';
 			else if (r.code !== 0)
-				warn = '，写入或重启失败：' + (((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
+				warn = '，写入失败：' + (((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
 
 			ui.addNotification(null, E('p', {}, '配置已保存并应用' +
-				(warn || (v.enabled === '1' ? '，守护进程已按新参数重启' : '，守护已停用'))),
+				(warn || (v.enabled === '1'
+					? '，守护进程正在后台重启（约 2 秒后自动生效）'
+					: '，守护已停用'))),
 				warn ? 'warning' : 'success');
 
 			// 稍等再刷新，让表单显示真正落盘的值
-			window.setTimeout(function() { location.reload(); }, 1200);
+			window.setTimeout(function() { location.reload(); }, 1500);
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {},
 				'保存失败：' + (e && e.message ? e.message : e)), 'error');

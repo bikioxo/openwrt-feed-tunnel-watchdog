@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.5';
+var VER    = '1.1.6';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -107,12 +107,16 @@ return view.extend({
 		});
 	},
 
+	// 重启要等旧守护退出，若它正在测速/等 settle，最长会阻塞一分钟。
+	// 不回等这个 exec，按钮立刻解锁，完成后再刷新页面。
 	handleRestart: function() {
-		return fs.exec(INIT, [ 'restart' ]).then(function() {
-			ui.addNotification(null, E('p', {}, '守护进程已重启'), 'success');
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, '重启失败：' + e), 'error');
+		ui.addNotification(null, E('p', {}, '正在后台重启守护进程，完成后页面会自动刷新'), 'info');
+
+		L.resolveDefault(fs.exec(INIT, [ 'restart' ]), null).then(function() {
+			window.setTimeout(function() { location.reload(); }, 800);
 		});
+
+		return Promise.resolve();
 	},
 
 	handleClear: function() {
@@ -130,27 +134,46 @@ return view.extend({
 		var running = !!(data[2] && data[2].code === 0);
 		var logtxt = data[3] || '';
 
-		function row(label, id) {
+		// 当前参数先算出来：这些值只在渲染时确定，必须直接写进单元格。
+		// （渲染阶段 DOM 还没挂到页面上，setText() 会全部落空 → 表格永远显示「—」）
+		var peer = uci.get('tunnel_watchdog', 'settings', 'peer_ip') || '10.10.10.2';
+		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '10.5.5.1';
+		var thr  = uci.get('tunnel_watchdog', 'settings', 'threshold') || '15';
+		var rtt  = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
+		var itv  = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
+		var en   = uci.get('tunnel_watchdog', 'settings', 'enabled');
+
+		this._enabled = (en == null || en === '') ? true : (en === '1');
+
+		function row(label, id, initial) {
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'th', 'width': '34%' }, label),
-				E('td', { 'class': 'td', 'id': id }, '—')
+				E('td', { 'class': 'td', 'id': id }, initial == null ? '—' : initial)
 			]);
 		}
 
-		var banner = E('div', { 'class': 'alert-message success', 'id': 'tw-banner' }, '读取中…');
+		var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
+		var banner = E('div', {
+			'class': 'alert-message ' + (running ? info[1] : 'warning'),
+			'id': 'tw-banner'
+		}, running ? info[0]
+			: (this._enabled === false
+				? '守护已停用（配置项 enabled=0），点「启用守护」开启'
+				: '守护进程未运行，点「启用守护」或到「参数设置」检查后重试'));
 
 		var statusTable = E('table', { 'class': 'table' }, [
-			row('守护进程', 'tw-run'),
-			row('当前速率', 'tw-speed'),
-			row('链路延迟 RTT', 'tw-rtt'),
-			row('最近检测时间', 'tw-time'),
-			row('判定说明', 'tw-msg')
+			row('守护进程', 'tw-run', running ? '运行中（procd 托管）' : '未运行'),
+			row('当前速率', 'tw-speed', numOrDash(st.speed, ' Mbps')),
+			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
+			row('最近检测时间', 'tw-time', fmtTime(st.ts)),
+			row('判定说明', 'tw-msg', st.msg || '—')
 		]);
 
 		var cfgTable = E('table', { 'class': 'table' }, [
-			row('对端测速地址', 'tw-peer'),
-			row('延迟探测目标', 'tw-ping'),
-			row('判定阈值', 'tw-th')
+			row('对端测速地址', 'tw-peer', peer),
+			row('延迟探测目标', 'tw-ping', ping),
+			row('判定阈值', 'tw-th',
+				'速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'.format(thr, rtt, itv))
 		]);
 
 		var body = E('div', { 'class': 'cbi-map' }, [
@@ -203,21 +226,6 @@ return view.extend({
 		]);
 
 		this.updateDom(st, running, logtxt);
-
-		// 配置读不到时回退到脚本内的默认值，避免整张表都是「—」
-		var peer = uci.get('tunnel_watchdog', 'settings', 'peer_ip') || '10.10.10.2';
-		var ping = uci.get('tunnel_watchdog', 'settings', 'ping_ip') || '10.5.5.1';
-		var thr = uci.get('tunnel_watchdog', 'settings', 'threshold') || '15';
-		var rtt = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
-		var itv = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
-		var en = uci.get('tunnel_watchdog', 'settings', 'enabled');
-
-		this._enabled = (en == null || en === '') ? true : (en === '1');
-
-		setText('tw-peer', peer);
-		setText('tw-ping', ping);
-		setText('tw-th', '速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'
-			.format(thr, rtt, itv));
 
 		// 状态文件 3 秒刷一次；日志和进程状态 10 秒刷一次
 		// （日志可能有上百 KB，每 3 秒读一次对路由器是无谓的 rpc 与流量开销）
