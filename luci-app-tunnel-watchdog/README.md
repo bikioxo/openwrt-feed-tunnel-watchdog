@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.14-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.15-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -333,6 +333,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 开关复核 | 等待期间每 5 秒重读 `enabled`：命令行 `uci set/commit` 不会留重载标记，以前要等满一个周期才生效，现在 5 秒内就跟随。 |
 | 界面 | 「实时状态」多一行 **下次检测**；「最近检测时间」改读 `check_ts`（没测过就是「—」，不再拿待机时间冒充）。若配置里是启用、后台却仍报待机，顶部提示条会直接写「点『重启守护』让配置立即生效」。 |
 | 自检 | 用 Node 桩 + 假 `uci`/`iperf3`/`ping` 实跑了三条路径：停用→启用（立即检测）、保存改参数（10 秒后新轮）、直接改 `enabled=0`（5 秒内转待机），状态与日志均符合预期。 |
+
+## 六之十七、1.1.15 变更记录（点「立即更新」报 request timeout）
+
+| 类型 | 内容 |
+|---|---|
+| 现象 | 检查更新能查到 `v1.1.14`，点「立即更新」却报 **更新失败：请求 request timeout**，版本号没变。 |
+| 根因 | LuCI 的 RPC（经 rpcd 的 `file.exec`）有 **20 秒上限**，而一次完整安装要 20~60 秒（5 个镜像逐个试 + 6 个文件），必然超时；更糟的是旧代码在结尾**同步执行 `/etc/init.d/rpcd restart`**，那会杀掉正在跑本次更新的 rpcd 子进程 —— 界面于是收到 timeout，**文件其实已经装好**，纯属误报。 |
+| 修复 | 网页按钮改为 `apply --bg`：**提交后台任务立刻返回**，界面只轮询 `/usr/sbin/tunnel_watchdog` 里的 `VERSION=`，版本一变就是装完了（最多等 3 分钟），再自动刷新。命令行 `apply` 仍是同步的，SSH 里能看完整输出。 |
+| 重启顺序 | 守护进程重启（procd 托管，安全）先做；`rpcd` **只在 ACL 内容真的变了时**才重启（用 `cmp` 比对），菜单与视图只靠清 `/tmp/luci-indexcache*` 就生效。重启放在结论输出之后，万一进程被带走，结论也已送到对端。 |
+| 输出 | 后台模式的完整输出写 `/tmp/tunnel_watchdog_update.log`（SSH 里 `cat` 就能看）；失败时界面提示里也会给出这条命令。 |
+| 自检 | 用假镜像实测：`apply --bg` 1.5 秒返回 `started`；同步 `apply` 从 1.1.14 升到 1.1.15，旧视图文件被清掉、菜单指向新文件名、ACL 未变时明确打印「不重启 rpcd」；再跑一次输出 `already-latest`；改过 ACL 后正确打印「有变化，稍后重启 rpcd」。 |
+| 注意 | **1.1.14 及更早的网页按钮仍会报这个 timeout**（那时代码就是同步跑的）。升到 1.1.15 这一次请用 SSH：`/usr/sbin/tunnel_watchdog_update apply`，之后按钮就一直可用了。 |
 
 ---
 

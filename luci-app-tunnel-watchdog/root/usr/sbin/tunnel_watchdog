@@ -8,7 +8,7 @@
 
 # 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
 # 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
-VERSION=1.1.14
+VERSION=1.1.15
 
 CONF=tunnel_watchdog
 SEC=settings

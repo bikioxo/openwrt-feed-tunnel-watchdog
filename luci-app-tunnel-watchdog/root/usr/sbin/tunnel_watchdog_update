@@ -2,8 +2,11 @@
 # ============================================================
 # 隧道守护 · 自更新工具
 #
-#   tunnel_watchdog_update check   查 GitHub 上有没有新版本，输出一行 JSON
-#   tunnel_watchdog_update apply   下载并安装最新版（只覆盖程序文件）
+#   tunnel_watchdog_update check        查 GitHub 上有没有新版本，输出一行 JSON
+#   tunnel_watchdog_update apply        下载并安装最新版（只覆盖程序文件）
+#   tunnel_watchdog_update apply --bg    同上，但立刻返回、在后台装
+#                                        （网页按钮走这条：LuCI 的 RPC 有 20 秒上限，
+#                                          一次完整安装约 20~60 秒，同步做必然报 timeout）
 #
 # 说明：
 #   * 只更新程序文件，绝不覆盖 /etc/config/tunnel_watchdog（那是你的配置）
@@ -36,6 +39,7 @@ https://gh-proxy.com/https://raw.githubusercontent.com/$REPO/$BRANCH
 
 TMP=/tmp/tw-update.$$
 mkdir -p "$TMP" 2>/dev/null
+UPLOG=/tmp/tunnel_watchdog_update.log
 
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
@@ -137,8 +141,43 @@ cmd_check() {
 }
 
 # ---------- apply ----------
+# 装完之后的重启放在最后，而且尽量另开会话（setsid）：
+#   `/etc/init.d/rpcd restart` 会杀掉「正在处理这次 RPC 的那个 rpcd 子进程」，
+#   在网页里点更新时那正是我们自己 —— 于是界面收到 "request timeout"，
+#   看起来像失败，其实文件早就装好了（1.1.13 的坑）。
+#   1.1.15 起：安装改成后台任务 + 界面轮询版本号，本进程被带走也无所谓；
+#   同时菜单/视图只靠清 indexcache 就生效，**只有 ACL 真的变了才重启 rpcd**。
+restart_services() {
+	local acl_changed="$1"
+
+	# 守护进程由 procd 托管，重启它不牵涉 rpcd，先做
+	( sleep 2; "$DST_INIT/tunnel-watchdog" restart >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+
+	[ "$acl_changed" = "1" ] || return 0
+
+	if command -v setsid >/dev/null 2>&1; then
+		setsid sh -c "sleep 3; /etc/init.d/rpcd restart >/dev/null 2>&1" </dev/null >/dev/null 2>&1 &
+	else
+		( sleep 3; /etc/init.d/rpcd restart >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+	fi
+}
+
 cmd_apply() {
-	local cur rv name names n=0
+	local cur rv name names n=0 acl_changed=0
+
+	# --bg：把活干在后台。网页端 RPC 有 20 秒上限，同步跑完必然超时。
+	if [ "$1" = "--bg" ]; then
+		[ -x "$0" ] || die "找不到本脚本自身的路径（$0）"
+
+		if command -v setsid >/dev/null 2>&1; then
+			( setsid "$0" apply </dev/null >"$UPLOG" 2>&1 & )
+		else
+			( "$0" apply </dev/null >"$UPLOG" 2>&1 & )
+		fi
+
+		echo "started"
+		return 0
+	fi
 
 	cur=$(local_version)
 	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
@@ -210,6 +249,14 @@ cmd_apply() {
 
 	cp -f "$TMP/menu.json" "$DST_MENU/$PKG.json" && chmod 644 "$DST_MENU/$PKG.json" \
 		|| die "写入菜单失败"
+
+	# ACL 只有内容真的变了才需要重启 rpcd（那一步会带走本进程）
+	if [ -f "$DST_ACL/$PKG.json" ] && cmp -s "$DST_ACL/$PKG.json" "$TMP/acl.json"; then
+		acl_changed=0
+	else
+		acl_changed=1
+	fi
+
 	cp -f "$TMP/acl.json" "$DST_ACL/$PKG.json" && chmod 644 "$DST_ACL/$PKG.json" \
 		|| die "写入 ACL 失败"
 
@@ -233,21 +280,26 @@ cmd_apply() {
 
 	echo "已安装 $n 个视图文件 + 后端脚本 + init + 菜单 + ACL"
 
-	# 新菜单/ACL 生效，并清掉 LuCI 的模块索引缓存
+	# 清掉 LuCI 的模块索引缓存（菜单/视图的索引，不用重启 rpcd）
 	rm -f /tmp/luci-indexcache* 2>/dev/null
-	[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1
-
-	# 后端脚本换了，守护进程需要重新加载（后台做，别拖住界面请求）
-	( sleep 1; "$DST_INIT/tunnel-watchdog" restart ) </dev/null >/dev/null 2>&1 &
 
 	echo "OK $rv updated"
+
+	# 结论先输出，再做重启：万一重启把本进程带走，结论也已经送到对端了
+	if [ "$acl_changed" = "1" ]; then
+		echo "ACL 有变化，稍后重启 rpcd 使其生效"
+	else
+		echo "ACL 未变，不重启 rpcd"
+	fi
+
+	restart_services "$acl_changed"
 }
 
 case "$1" in
 	check) cmd_check ;;
-	apply) cmd_apply ;;
+	apply) cmd_apply "$2" ;;
 	*)
-		echo "用法: $0 {check|apply}"
+		echo "用法: $0 {check|apply [--bg]}"
 		exit 1
 		;;
 esac

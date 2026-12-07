@@ -10,7 +10,7 @@ var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
 var UPD    = '/usr/sbin/tunnel_watchdog_update';  // 检查/执行自更新
-var VER    = '1.1.14';                        // 本文件的版本（前端）
+var VER    = '1.1.15';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -427,51 +427,90 @@ return view.extend({
 	},
 
 	// 下载并安装：由 /usr/sbin/tunnel_watchdog_update 完成，
-	// 只覆盖程序文件，/etc/config 里的参数不动
+	// 只覆盖程序文件，/etc/config 里的参数不动。
+	//
+	// 1.1.15：安装不能占着 RPC 跑。LuCI 的 rpcd 调用有 20 秒上限，而一次完整
+	// 安装要 20~60 秒 —— 以前同步执行，界面必然报 "request timeout"（其实文件
+	// 已经装好了，纯属误报）。现在提交为后台任务，界面只负责轮询后端版本号：
+	// 版本变了 = 装完了。
 	doApply: function(bUpd, bCheck) {
+		var self = this;
 		var ok = window.confirm(
 			'将从 GitHub 下载最新版并覆盖程序文件：\n' +
 			'  视图 JS、/usr/sbin/tunnel_watchdog、/etc/init.d、菜单、ACL\n\n' +
 			'不会改动 /etc/config/tunnel_watchdog（你的参数与开关保持原样）。\n' +
-			'完成后页面会自动刷新。\n\n继续？');
+			'安装约 10~60 秒，期间页面会自动等待，完成后自动刷新。\n\n继续？');
 
 		if (!ok)
 			return;
 
 		bUpd.disabled = true;
 		bCheck.disabled = true;
-		updSay('③ 开始下载安装（约 10~60 秒，请勿关闭页面）…');
+		UPDLOG.length = 0;
+		updSay('③ 提交后台安装任务…');
 
-		guard(fs.exec(UPD, [ 'apply' ]), 120000).then(function(r) {
+		L.resolveDefault(fs.read(SCRIPT), '').then(function(txt) {
+			var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
+			return m ? m[1] : '';
+		}).then(function(before) {
+			return guard(fs.exec(UPD, [ 'apply', '--bg' ]), 15000).then(function(r) {
+				var out = String(r.stdout || '').trim();
+
+				if (r.code === -2) {
+					updSay('! 15 秒内没有提交成功：路由器响应很慢，可稍后重试');
+					throw new Error('提交超时');
+				}
+				if (r.code !== 0 || out.indexOf('started') === -1) {
+					throw new Error((out || String(r.stderr || '').trim() || ('退出码 ' + r.code)).split('\n').pop());
+				}
+
+				updSay('④ 后台开始下载安装，等待版本号变化（最多 3 分钟）…');
+				return self.waitVersion(before, 180, function(n) {
+					updSay('   …已等待 ' + n + ' 秒');
+				});
+			});
+		}).then(function(v) {
+			updSay('✔ 已更新到 v' + v + '，2 秒后刷新');
+			ui.addNotification(null, E('p', {}, '更新完成：v' + v + '，页面即将刷新'), 'success');
+			window.setTimeout(function() { location.reload(); }, 2000);
+		}).catch(function(e) {
+			var m = (e && e.message) ? e.message : String(e);
+			updSay('✗ ' + m);
+			ui.addNotification(null, E('p', {},
+				'更新未完成：' + m + '。可 SSH 执行 /usr/sbin/tunnel_watchdog_update apply 看完整输出'), 'error');
 			bUpd.disabled = false;
 			bCheck.disabled = false;
+		});
+	},
 
-			var out = String(r.stdout || '').trim();
-			var lines = out ? out.split('\n') : [];
-			var last = lines.length ? lines[lines.length - 1] : '';
+	// 轮询后端脚本里的 VERSION=，等到它跟 before 不同（= 新文件已经 mv 到位）
+	waitVersion: function(before, secs, onTick) {
+		var waited = 0;
 
-			// 最后一行是 OK/ERR 结论，单独处理，不重复打印
-			lines.slice(0, -1).forEach(function(l) {
-				if (l)
-					updSay('   ' + l);
-			});
-
-			if (r.code === -2) {
-				updSay('! 120 秒无响应：更新可能仍在后台继续，稍后刷新本页看版本号');
-				return;
+		return new Promise(function(resolve, reject) {
+			function again() {
+				waited += 3;
+				if (waited >= secs) {
+					reject(new Error('等待超时（可能网络很慢，稍后刷新页面看版本号）'));
+					return;
+				}
+				if (onTick)
+					onTick(waited);
+				window.setTimeout(tick, 3000);
 			}
 
-			if (r.code !== 0 || last.indexOf('OK ') !== 0) {
-				var why = last.replace(/^ERR\s*/, '') ||
-					(String(r.stderr || '').trim()) || ('退出码 ' + r.code);
-				updSay('✗ 更新失败：' + why);
-				ui.addNotification(null, E('p', {}, '更新失败：' + why), 'error');
-				return;
+			function tick() {
+				fs.read(SCRIPT).then(function(txt) {
+					var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
+
+					if (m && m[1] !== before)
+						resolve(m[1]);
+					else
+						again();
+				}).catch(again);
 			}
 
-			updSay('✔ 已更新到 ' + last.replace(/^OK\s*/, '').replace(/\s.*$/, '') + '，1.8 秒后刷新');
-			ui.addNotification(null, E('p', {}, '更新完成，页面即将刷新'), 'success');
-			window.setTimeout(function() { location.reload(); }, 1800);
+			window.setTimeout(tick, 3000);
 		});
 	},
 
