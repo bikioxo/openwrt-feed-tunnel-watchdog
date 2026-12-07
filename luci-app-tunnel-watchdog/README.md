@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.9-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.10-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -273,6 +273,17 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 修复 | `IPv4` → `IPV4`。 |
 | 验证 | 用 Node 桩环境**真正执行**两页视图：`render()` 正常、`doSave()` 写出完整配置并写入重载标记、`validate()` 能正确拦住非法 IP 与空值、概览页四个按钮调用的命令都正确。此前只做 `node --check`（语法）检查，抓不到运行时 ReferenceError。 |
 | 附带 | 1.1.8 的「保存过程写在页面上」正是揪出这个错误的关键：页面上直接打印了 `✗ 异常：IPv4 is not defined`。该日志保留。 |
+
+## 六之十二、1.1.10 变更记录（只修三处会出错的缺陷，前端未改动）
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG | `measure_speed()` 的硬超时由写死的 15 秒改为 `duration + 10`。原先 duration 允许设到 60，一调大 iperf3 必被 kill → 输出为空 → 判「对端不可达」，看着像隧道坏了，实为超时太短。 |
+| 修 BUG | 重启后的复测补判 `-2`（本机缺 iperf3）。原先 `-2` 被当成「速度 -2 Mbps」→ 判劣化 → 白白重启隧道 4 次。现在立即停手并写 `no_tool` 状态。 |
+| 修隐患 | `init.d` 的 `reload_service()` 由 `stop` + `start` 改为**只写 `/tmp/tunnel_watchdog.req`**。原先任何 `uci commit tunnel_watchdog` 都会经 reload trigger 停/启守护，而停止要等守护退出（测速或 wait settle，最长一分钟）——正是「按钮转圈」的那条老路径。现在 reload 恒定毫秒级返回，守护自己重读配置。 |
+| 新增 | `tunnel_watchdog version` 子命令（后端 1.1.10）。界面上的「插件 v1.1.9」是前端文件里的常量，本次前端未改动（避免再走改名 + 强刷流程），所以页面版本号仍显示 1.1.9；要确认后端版本用该命令。 |
+
+验证方式（桩程序实跑，非仅语法检查）：duration=3/30/60 时 timeout 实收 13/40/70；PATH 内无 iperf3 时 `measure_speed` 返回 -2；模拟「首轮低速、随后 iperf3 消失」时只重启 1 次并落 `no_tool`；`reload_service` 0.11 秒返回且只生成标记文件。
 
 ---
 

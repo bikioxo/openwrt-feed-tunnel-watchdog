@@ -25,8 +25,13 @@ start_service() {
 }
 
 reload_service() {
-	stop
-	start
+	# 关键：不再 stop + start。
+	# procd 停旧实例要等守护进程自己退出，而它可能正在 iperf3 测速或
+	# sleep settle（一轮最长一分钟）。而 uci commit tunnel_watchdog 会经
+	# procd_add_reload_trigger 走到这里 —— 只要 reload 是阻塞的，
+	# 任何一次 uci apply / commit 都会被拖住一分钟（就是网页按钮转圈的老路）。
+	# 改成放一个标记文件：守护进程每秒检查它，读到即重读配置，完全不阻塞。
+	: > /tmp/tunnel_watchdog.req
 }
 
 service_triggers() {

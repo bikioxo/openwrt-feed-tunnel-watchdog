@@ -3,8 +3,12 @@
 # tunnel_watchdog - EasyTier 隧道速度/延迟看门狗
 # 配置文件：/etc/config/tunnel_watchdog
 # 图形界面：LuCI -> 服务 -> 隧道守护
-# 用法：tunnel_watchdog {daemon|check|trigger|status|clearlog|enable|save}
+# 用法：tunnel_watchdog {daemon|check|trigger|status|clearlog|enable|save|version}
 # ============================================================
+
+# 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
+# 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
+VERSION=1.1.10
 
 CONF=tunnel_watchdog
 SEC=settings
@@ -95,11 +99,16 @@ lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 < b+0)}'; }
 # 返回： Mbps 数值 / -1 对端不可达或测不出结果 / -2 缺少 iperf3
 measure_speed() {
 	command -v iperf3 >/dev/null 2>&1 || { echo -2; return; }
-	local err out rate num unit
+	local err out rate num unit tmo
 	err=$(mktemp)
 
+	# 硬超时必须大于测速时长本身（留 10 秒建链/收尾余量）。
+	# 之前写死 15 秒，而 duration 允许设到 60 —— 一旦调大，iperf3 会被
+	# 提前 kill，输出为空 → 判"对端不可达"，看起来像隧道坏了，实为超时太短。
+	tmo=$(( ${DURATION:-3} + 10 ))
+
 	if command -v timeout >/dev/null 2>&1; then
-		out=$(timeout 15 iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
+		out=$(timeout "$tmo" iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
 	else
 		out=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
 	fi
@@ -290,6 +299,14 @@ run_check() {
 		fi
 
 		n1=$(measure_speed)
+		if [ "$n1" = "-2" ]; then
+			# -2 = 本机没有 iperf3。这是环境问题，重启隧道再多次也没用，
+			# 之前漏判会被当成"速度 -2 Mbps" → 判劣化 → 白重启 ATTEMPTS 次。
+			log "重启后测速不可用（未安装 iperf3），停止修复"
+			set_status no_tool "-" "$(measure_rtt)" "未安装 iperf3"
+			unlock
+			return 1
+		fi
 		if [ "$n1" = "-1" ]; then
 			log "重启后服务端不可达，暂停修复"
 			set_status unreachable "-" "-" "重启后对端不可达，下轮再试"
@@ -509,8 +526,11 @@ case "$1" in
 	save)
 		cmd_save "$@"
 		;;
+	version)
+		echo "tunnel_watchdog backend $VERSION"
+		;;
 	*)
-		echo "用法: $0 {daemon|check|trigger|status|clearlog|enable|save <k=v>...}"
+		echo "用法: $0 {daemon|check|trigger|status|clearlog|enable|save <k=v>...|version}"
 		exit 1
 		;;
 esac
