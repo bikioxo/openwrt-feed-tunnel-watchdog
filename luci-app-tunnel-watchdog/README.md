@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.10-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.11-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -100,13 +100,13 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 
 **运行状态页**：服务是否在跑、当前速率、RTT、最近检测时间、判定说明，底部实时日志，四个按钮——启用守护 / 立即检测 / 重启守护 / 清空日志。状态 3 秒刷新，日志与进程状态 10 秒刷新（日志可能上百 KB，刷新太勤对路由器是无谓开销）。
 
-**参数设置页**：分组表单。保存按钮用 LuCI 原生底部栏（保存并应用 / 保存 / 重置），保存后自动重载服务；「填入默认值」在页面下方的快捷操作区。
+**参数设置页**：分组表单，底部只有一排「保存并应用 / 填入默认值 / 放弃修改」。保存把整份配置写入 `/etc/config/tunnel_watchdog` 并放置重载标记，守护进程 1 秒内重读参数，**不重启进程、不打断正在进行的检测**。
 
 ### 参数与原脚本的对应关系
 
 | 界面项 | UCI 键 | 原脚本常量 | 默认 |
 |---|---|---|---|
-| 启用守护 | `enabled` | —（原本靠 cron） | 1 |
+| 启用守护 | `enabled` | —（原本靠 cron） | **0（默认不开启）** |
 | 检测周期（秒） | `interval` | cron `*/30 * * * *` | 1800 |
 | 开机启动延迟 | `startup_delay` | — | 20 |
 | 对端 iperf3 地址 | `peer_ip` | `PEER_IP` | 10.10.10.2 |
@@ -284,6 +284,16 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 新增 | `tunnel_watchdog version` 子命令（后端 1.1.10）。界面上的「插件 v1.1.9」是前端文件里的常量，本次前端未改动（避免再走改名 + 强刷流程），所以页面版本号仍显示 1.1.9；要确认后端版本用该命令。 |
 
 验证方式（桩程序实跑，非仅语法检查）：duration=3/30/60 时 timeout 实收 13/40/70；PATH 内无 iperf3 时 `measure_speed` 返回 -2；模拟「首轮低速、随后 iperf3 消失」时只重启 1 次并落 `no_tool`；`reload_service` 0.11 秒返回且只生成标记文件。
+
+## 六之十三、1.1.11 变更记录（默认不开启）
+
+| 类型 | 内容 |
+|---|---|
+| 改默认值 | `enabled` 默认由 `1` 改为 **`0`**：全新安装/全新刷机后守护进程处于「待机」——不做测速、不重启任何服务，必须在「运行状态」点一次「启用守护」（或在参数设置勾选后保存）才开始周期检测。 |
+| 为什么不是「完全不启动」 | 1.1.7 起保存链路是「前端直接写配置文件 + 守护进程读标记」，前端不 exec 任何命令。若 `enabled=0` 时连 procd 实例都不创建，那么「勾选启用并保存」就没有任何进程去读这个变更，启用会失效。所以保留待机实例（`start_service()` 始终交给 procd），用配置控制是否检测。 |
+| 想彻底不运行 | `/etc/init.d/tunnel-watchdog disable` 后重启（不建立 `/etc/rc.d` 链），或刷机时不在 menuconfig 里选该包。 |
+| 注意 | `/etc/config/tunnel_watchdog` 是 conffile。**已在用旧配置的设备刷机后仍会保留原来的 `enabled` 值**，新默认值只对全新安装/删除过该文件的设备生效。 |
+| 文档 | 修正「参数设置页」一段过时描述（还写着用 LuCI 原生底部栏、保存后自动重载服务，那是 1.1.0 的行为）。 |
 
 ---
 

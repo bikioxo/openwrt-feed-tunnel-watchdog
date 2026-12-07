@@ -1,5 +1,5 @@
 config settings 'settings'
-	option enabled '1'
+	option enabled '0'
 	option interval '1800'
 	option startup_delay '20'
 	option peer_ip '10.10.10.2'
