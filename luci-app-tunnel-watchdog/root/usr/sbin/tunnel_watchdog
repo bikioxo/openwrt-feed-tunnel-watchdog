@@ -3,7 +3,7 @@
 # tunnel_watchdog - EasyTier 隧道速度/延迟看门狗
 # 配置文件：/etc/config/tunnel_watchdog
 # 图形界面：LuCI -> 服务 -> 隧道守护
-# 用法：tunnel_watchdog {daemon|check|trigger|status|clearlog}
+# 用法：tunnel_watchdog {daemon|check|trigger|status|clearlog|enable|save}
 # ============================================================
 
 CONF=tunnel_watchdog
@@ -351,6 +351,42 @@ cmd_trigger() {
 	fi
 }
 
+# ---------- 界面「保存并应用」：一条 RPC 完成 写配置 + 启用 + 重启 ----------
+# 用法：tunnel_watchdog save enabled=1 interval=1800 ...
+# 放在脚本里做，是为了绕开 rpcd 的 uci apply：后者会同步广播 config.change
+# 并等待所有订阅者（各服务的 reload）返回，任何一个卡住，网页按钮就永久转圈。
+cmd_save() {
+	shift
+	uci -q revert "$CONF"                       # 清掉可能残留的 staged 改动
+	uci -q get "$CONF.$SEC" >/dev/null 2>&1 || uci -q set "$CONF.$SEC=settings"
+
+	local kv k val
+	for kv in "$@"; do
+		case "$kv" in
+			*=*) ;;
+			*) continue ;;
+		esac
+		k=${kv%%=*}
+		val=${kv#*=}
+		case "$k" in
+			''|*[!a-z_]*) continue ;;          # 只允许小写字母/下划线键名
+		esac
+		uci -q set "$CONF.$SEC.$k=$val"
+	done
+
+	if ! uci -q commit "$CONF"; then
+		echo "commit failed"
+		return 1
+	fi
+
+	if [ "$(cfg enabled 1)" = "1" ]; then
+		/etc/init.d/tunnel-watchdog enable >/dev/null 2>&1
+	fi
+
+	/etc/init.d/tunnel-watchdog restart >/dev/null 2>&1
+	echo "saved"
+}
+
 # ---------- 一键启用（界面「启用守护」按钮调用） ----------
 cmd_enable() {
 	local cur found name
@@ -447,8 +483,11 @@ case "$1" in
 	enable)
 		cmd_enable
 		;;
+	save)
+		cmd_save "$@"
+		;;
 	*)
-		echo "用法: $0 {daemon|check|trigger|status|clearlog|enable}"
+		echo "用法: $0 {daemon|check|trigger|status|clearlog|enable|save <k=v>...}"
 		exit 1
 		;;
 esac

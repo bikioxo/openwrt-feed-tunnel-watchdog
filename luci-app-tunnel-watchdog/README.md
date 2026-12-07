@@ -221,6 +221,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 
 ---
 
+## 六之七、1.1.5 变更记录（保存流程砍到只剩 1 个 RPC）
+
+| 类型 | 内容 |
+|---|---|
+| 修 BUG（关键） | 「保存并应用」仍然转圈。根因不是 JS 报错，而是 `uci.apply()` 本身不返回：rpcd 的 `uci apply` 会**同步广播 `config.change` 并等待所有订阅者（各服务的 reload）执行完**，只要系统里任何一个服务的 reload 卡住，这个 RPC 就永远不回来，前端只能一直等。 |
+| 改法 | 保存链路彻底重写：前端只发 **1 个 RPC** —— `/usr/sbin/tunnel_watchdog save <k=v> ...`，由脚本内部完成 `uci revert` → `uci set` → `uci commit` → `init enable`（仅启用时）→ `init restart`。不再碰 `uci.apply` / `ui.changes`。 |
+| 兜底 | 前端给这次 RPC 加了 **25 秒硬超时**（`Promise.race`）。哪怕 RPC 真的不返回，按钮也会在 25 秒内解锁并提示「请求仍在上游执行，请刷新确认」，**物理上不可能无限转圈**。 |
+| 取舍 | 由此「保存并应用」只提交本插件的配置并重启本守护，不再广播全局 `config.change`——别的服务不会被顺带 reload，行为更可预期。 |
+| 自检 | 页面标题下印「插件 v1.1.5」；按钮点击后应在 1~3 秒内弹绿色提示并自动刷新。 |
+
+---
+
 ## 七、排错
 
 | 现象 | 处理 |

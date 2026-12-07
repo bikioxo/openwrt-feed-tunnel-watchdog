@@ -7,7 +7,8 @@
 var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var INIT   = '/etc/init.d/tunnel-watchdog';
-var VER    = '1.1.4';
+var SCRIPT = '/usr/sbin/tunnel_watchdog';
+var VER    = '1.1.5';
 
 var FIELDS = [
 	{
@@ -82,6 +83,18 @@ function el(tag, attrs, children) {
 	return E(tag, attrs || {}, children || '');
 }
 
+// 给任意 Promise 加硬超时：RPC 不返回也不会把按钮永远卡在「转圈」状态。
+// 1.1.5 的核心：整个保存流程只有 1 个 RPC，且被这层兜底，最长 25 秒必有结果。
+function guard(p, ms) {
+	return Promise.race([
+		p.then(function(r) { return r || { code: 0 }; },
+		       function(e) { return { code: -1, stderr: (e && e.message) || String(e) }; }),
+		new Promise(function(resolve) {
+			window.setTimeout(function() { resolve({ code: -2, stderr: '' }); }, ms);
+		})
+	]);
+}
+
 return view.extend({
 	// 本页自己做「保存并应用」，所以显式把框架底部栏关掉。
 	// 否则 luci.js 只要发现视图上有 handleSave 就会再渲染一排按钮，
@@ -150,56 +163,40 @@ return view.extend({
 		return null;
 	},
 
-	// 完整走一遍：写 UCI → save（落到设备的 /tmp/.uci）→ apply（提交 + 自动 confirm）
-	// → 重启守护进程。全程直接调 uci/fs 的 RPC，不经过 ui.changes，
-	// 因此不会出现「没有待应用项」导致的无限等待。
+	// 1.1.5：整个保存只发 1 个 RPC —— /usr/sbin/tunnel_watchdog save <k=v> ...
+	// 由脚本内部完成 uci revert/set/commit + init enable + init restart。
+	// 不再用 uci.apply：它要同步广播 config.change 并等所有订阅者返回，
+	// 任何一个服务的 reload 卡住，前端就永远等不到结果（就是之前一直转圈的原因）。
 	handleApply: function() {
 		var v = this.collect();
 		var err = this.validate(v);
 
 		if (err) {
 			ui.addNotification(null, E('p', {}, err), 'warning');
-			return Promise.reject(new Error(err));
+			return Promise.resolve();
 		}
 
-		// 配置节不存在时先建，否则 uci.set() 会静默丢弃改动
-		if (!uci.get(CONFIG, SECTION))
-			uci.add(CONFIG, 'settings', 'settings');
+		var args = [ 'save' ];
+		FIELDS.forEach(function(f) { args.push(f.key + '=' + v[f.key]); });
 
-		FIELDS.forEach(function(f) {
-			uci.set(CONFIG, SECTION, f.key, v[f.key]);
+		return guard(fs.exec(SCRIPT, args), 25000).then(function(r) {
+			var warn = '';
+
+			if (r.code === -2)
+				warn = '，请求仍在上游执行，请几秒后刷新确认';
+			else if (r.code !== 0)
+				warn = '，写入或重启失败：' + (((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
+
+			ui.addNotification(null, E('p', {}, '配置已保存并应用' +
+				(warn || (v.enabled === '1' ? '，守护进程已按新参数重启' : '，守护已停用'))),
+				warn ? 'warning' : 'success');
+
+			// 稍等再刷新，让表单显示真正落盘的值
+			window.setTimeout(function() { location.reload(); }, 1200);
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {},
+				'保存失败：' + (e && e.message ? e.message : e)), 'error');
 		});
-
-		return uci.save()
-			.then(function() { return uci.apply(30); })
-			.then(function() {
-				// 勾了「启用守护」就顺手保证开机自启（rc.d 链）
-				if (v.enabled !== '1')
-					return null;
-
-				return L.resolveDefault(fs.exec(INIT, [ 'enable' ]), null);
-			})
-			.then(function() {
-				return L.resolveDefault(fs.exec(INIT, [ 'restart' ]), { code: -1, stderr: '' });
-			})
-			.then(function(r) {
-				var warn = '';
-
-				if (r && r.code !== 0)
-					warn = '，但守护进程重启失败：' +
-						(((r.stderr || r.stdout || '').trim()) || ('退出码 ' + r.code));
-
-				ui.addNotification(null, E('p', {},
-					'配置已保存并生效' + (warn || '，守护进程已按新参数重启')), warn ? 'warning' : 'success');
-
-				// 稍等再刷新，让表单显示真正落盘的值
-				window.setTimeout(function() { location.reload(); }, 1200);
-			})
-			.catch(function(e) {
-				ui.addNotification(null, E('p', {},
-					'保存失败：' + (e && e.message ? e.message : e)), 'error');
-				throw e;
-			});
 	},
 
 	// 「放弃修改」= 回到 /etc/config 里已保存的值
