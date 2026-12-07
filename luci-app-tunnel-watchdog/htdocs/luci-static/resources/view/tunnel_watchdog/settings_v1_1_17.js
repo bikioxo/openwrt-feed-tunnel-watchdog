@@ -9,8 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var UPD    = '/usr/sbin/tunnel_watchdog_update';  // 检查/执行自更新
-var VER    = '1.1.16';                        // 本文件的版本（前端）
+var VER    = '1.1.17';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -123,14 +122,6 @@ function setText(id, text) {
 		n.textContent = text;
 }
 
-// ---------- 插件更新：过程写在页面上 ----------
-var UPDLOG = [];
-
-function updSay(msg) {
-	UPDLOG.push('[' + new Date().toTimeString().slice(0, 8) + '] ' + msg);
-	setText('tw-upd-log', UPDLOG.slice(-8).join('\n'));
-}
-
 // 把表单值渲成一份完整的 /etc/config/tunnel_watchdog。
 // 1.1.7 起保存就只做「把这份内容写到文件」——一次 file write，纯文件操作：
 // 不碰 uci staging、不碰 ubus 的 config.change 广播、不 exec 任何脚本，
@@ -144,17 +135,6 @@ function buildConfig(v) {
 	});
 
 	return out.join('\n') + '\n';
-}
-
-// 给任意 Promise 加硬超时：RPC 不返回也不会把按钮永远卡在「转圈」状态。
-function guard(p, ms) {
-	return Promise.race([
-		p.then(function(r) { return r || { code: 0 }; },
-		       function(e) { return { code: -1, stderr: (e && e.message) || String(e) }; }),
-		new Promise(function(resolve) {
-			window.setTimeout(function() { resolve({ code: -2, stderr: '' }); }, ms);
-		})
-	]);
 }
 
 return view.extend({
@@ -333,184 +313,6 @@ return view.extend({
 	// ================= 插件更新 =================
 	// 两个按钮同样自己绑事件，不用 ui.createHandlerFn；
 	// 检查 30 秒、更新 120 秒各有硬超时，按钮不会永久转圈。
-	renderUpdate: function() {
-		var self = this;
-		var bCheck = el('button', {
-			'type': 'button', 'class': 'btn cbi-button cbi-button-action'
-		}, '检查更新');
-		var bUpd = el('button', {
-			'type': 'button', 'class': 'btn cbi-button cbi-button-apply'
-		}, '立即更新');
-
-		bUpd.disabled = true;
-		bUpd.style.opacity = '0.5';
-
-		bCheck.addEventListener('click', function(ev) {
-			ev.preventDefault();
-			self.doCheck(bCheck, bUpd);
-		});
-
-		bUpd.addEventListener('click', function(ev) {
-			ev.preventDefault();
-			self.doApply(bUpd, bCheck);
-		});
-
-		return el('div', { 'class': 'cbi-section' }, [
-			el('h3', {}, '插件更新'),
-			el('div', { 'class': 'cbi-section-node' }, [
-				el('div', { 'class': 'cbi-value' }, [
-					el('label', { 'class': 'cbi-value-title' }, '本机版本'),
-					el('div', { 'class': 'cbi-value-field' }, versionNode())
-				]),
-				el('div', { 'class': 'cbi-value' }, [
-					el('label', { 'class': 'cbi-value-title' }, 'GitHub 上最新'),
-					el('div', { 'class': 'cbi-value-field', 'id': 'tw-upd-remote' }, '尚未检查')
-				]),
-				el('div', { 'class': 'cbi-value' }, [
-					el('label', { 'class': 'cbi-value-title' }, '操作'),
-					el('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
-						[ bCheck, bUpd ])
-				]),
-				el('pre', {
-					'id': 'tw-upd-log',
-					'style': 'margin:0;padding:6px 8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
-				}, '')
-			])
-		]);
-	},
-
-	// 只查版本，不动任何文件
-	doCheck: function(bCheck, bUpd) {
-		UPDLOG.length = 0;
-		bCheck.disabled = true;
-		setText('tw-upd-remote', '检查中…');
-		updSay('① 正在访问 GitHub（依次尝试 5 个镜像，最多 30 秒）…');
-
-		guard(fs.exec(UPD, [ 'check' ]), 30000).then(function(r) {
-			bCheck.disabled = false;
-
-			if (r.code === -2) {
-				updSay('! 30 秒无响应：路由器出网很慢或被拦截，可稍后重试');
-				setText('tw-upd-remote', '检查超时');
-				return;
-			}
-
-			var out = String(r.stdout || '').trim();
-			var m = /\{[^\n]*\}/.exec(out);
-			var j = null;
-
-			try { j = m ? JSON.parse(m[0]) : null; } catch (e) { j = null; }
-
-			if (!j || !j.ok) {
-				var why = (j && j.error) || (String(r.stderr || '').trim()) || '返回内容无法解析';
-				updSay('✗ ' + why);
-				setText('tw-upd-remote', '检查失败');
-				// 检查结果只写在本区块的日志里，不在页面顶部弹通知
-				return;
-			}
-
-			setText('tw-upd-remote', 'v' + j.remote);
-
-			if (j.newer) {
-				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「立即更新」');
-				bUpd.disabled = false;
-				bUpd.style.opacity = '';
-			}
-			else {
-				updSay('② 已是最新（本机 v' + j.local + '）');
-				bUpd.disabled = true;
-				bUpd.style.opacity = '0.5';
-			}
-		});
-	},
-
-	// 下载并安装：由 /usr/sbin/tunnel_watchdog_update 完成，
-	// 只覆盖程序文件，/etc/config 里的参数不动。
-	//
-	// 1.1.15：安装不能占着 RPC 跑。LuCI 的 rpcd 调用有 20 秒上限，而一次完整
-	// 安装要 20~60 秒 —— 以前同步执行，界面必然报 "request timeout"（其实文件
-	// 已经装好了，纯属误报）。现在提交为后台任务，界面只负责轮询后端版本号：
-	// 版本变了 = 装完了。
-	doApply: function(bUpd, bCheck) {
-		var self = this;
-		var ok = window.confirm(
-			'将从 GitHub 下载最新版并覆盖程序文件：\n' +
-			'  视图 JS、/usr/sbin/tunnel_watchdog、/etc/init.d、菜单、ACL\n\n' +
-			'不会改动 /etc/config/tunnel_watchdog（你的参数与开关保持原样）。\n' +
-			'安装约 10~60 秒，期间页面会自动等待，完成后自动刷新。\n\n继续？');
-
-		if (!ok)
-			return;
-
-		bUpd.disabled = true;
-		bCheck.disabled = true;
-		UPDLOG.length = 0;
-		updSay('③ 提交后台安装任务…');
-
-		L.resolveDefault(fs.read(SCRIPT), '').then(function(txt) {
-			var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
-			return m ? m[1] : '';
-		}).then(function(before) {
-			return guard(fs.exec(UPD, [ 'apply', '--bg' ]), 15000).then(function(r) {
-				var out = String(r.stdout || '').trim();
-
-				if (r.code === -2) {
-					updSay('! 15 秒内没有提交成功：路由器响应很慢，可稍后重试');
-					throw new Error('提交超时');
-				}
-				if (r.code !== 0 || out.indexOf('started') === -1) {
-					throw new Error((out || String(r.stderr || '').trim() || ('退出码 ' + r.code)).split('\n').pop());
-				}
-
-				updSay('④ 后台开始下载安装，等待版本号变化（最多 3 分钟）…');
-				return self.waitVersion(before, 180, function(n) {
-					updSay('   …已等待 ' + n + ' 秒');
-				});
-			});
-		}).then(function(v) {
-			updSay('✔ 已更新到 v' + v + '，2 秒后刷新');
-			ui.addNotification(null, E('p', {}, '更新完成：v' + v + '，页面即将刷新'), 'success');
-			window.setTimeout(function() { location.reload(); }, 2000);
-		}).catch(function(e) {
-			var m = (e && e.message) ? e.message : String(e);
-			updSay('✗ ' + m);
-			ui.addNotification(null, E('p', {},
-				'更新未完成：' + m + '。可 SSH 执行 /usr/sbin/tunnel_watchdog_update apply 看完整输出'), 'error');
-			bUpd.disabled = false;
-			bCheck.disabled = false;
-		});
-	},
-
-	// 轮询后端脚本里的 VERSION=，等到它跟 before 不同（= 新文件已经 mv 到位）
-	waitVersion: function(before, secs, onTick) {
-		var waited = 0;
-
-		return new Promise(function(resolve, reject) {
-			function again() {
-				waited += 3;
-				if (waited >= secs) {
-					reject(new Error('等待超时（可能网络很慢，稍后刷新页面看版本号）'));
-					return;
-				}
-				if (onTick)
-					onTick(waited);
-				window.setTimeout(tick, 3000);
-			}
-
-			function tick() {
-				fs.read(SCRIPT).then(function(txt) {
-					var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
-
-					if (m && m[1] !== before)
-						resolve(m[1]);
-					else
-						again();
-				}).catch(again);
-			}
-
-			window.setTimeout(tick, 3000);
-		});
-	},
 
 	renderField: function(f) {
 		var val = this.value(f.key, f.def);
@@ -611,7 +413,6 @@ return view.extend({
 			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
 			this.renderSection('日志', [ 'log_max_kb' ]),
 
-			this.renderUpdate(),
 
 			el('div', { 'class': 'cbi-section' }, [
 				el('h3', {}, '判定逻辑'),

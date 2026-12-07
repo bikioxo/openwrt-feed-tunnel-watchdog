@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.16-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.17-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -312,7 +312,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 
 | 类型 | 内容 |
 |---|---|
-| 新增 | 「参数设置」页多了一个 **插件更新** 区块：显示本机版本与 GitHub 上最新版本，两个按钮 —— 「检查更新」只查不动文件，「立即更新」下载并安装。 |
+| 新增 | **插件更新** 区块（1.1.17 起位于「运行状态」页的「当前参数」下方）：显示本机版本与 GitHub 上最新版本，两个按钮 —— 「检查更新」只查不动文件，「立即更新」下载并安装。 |
 | 新增 | `/usr/sbin/tunnel_watchdog_update`：`check` 输出一行 JSON（本机版、远端版、是否有新版）；`apply` 下载并安装。版本号取自后端脚本的 `VERSION=` 与远端 `Makefile` 的 `PKG_VERSION`，纯数字比较。 |
 | 下载 | 依次尝试 5 个地址：`raw.githubusercontent.com` → `cdn.jsdelivr.net`（jsDelivr 的 GitHub 镜像）→ `raw.gitmirror.com` → `ghfast.top` → `gh-proxy.com`。任一成功即止，全部失败会明确报「无法访问 GitHub」，不会静默什么都不做。 |
 | 更新范围 | 视图 JS、`/usr/sbin/tunnel_watchdog`、`/etc/init.d/tunnel-watchdog`、菜单 JSON、ACL JSON，以及更新工具自身。**`/etc/config/tunnel_watchdog` 永不覆盖**（你的参数和 `enabled` 保持原样）。旧版本的视图文件会被清掉，不堆积。 |
@@ -354,6 +354,15 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 去掉 | 点「检查更新」时不再往页面顶部弹通知（发现新版本 / 已是最新 / 检查失败）。结果只在「插件更新」区块内的日志与「GitHub 上最新」一行显示。 |
 | 说明 | 页面被踢回登录页是 **1.1.14 的旧更新脚本**结尾同步 `rpcd restart` 清掉了 rpcd 内存里的登录会话；1.1.15 起已改为 ACL 内容真变化才重启，本次 1.1.16 的 ACL 未变，用按钮升级不会再掉线。 |
 | 自检 | Node 桩验证：检查更新后页面通知为 0 条，区块内仍显示「发现新版本」文字；假镜像实测 `apply --bg` 后台安装到 1.1.16。 |
+
+## 六之十九、1.1.17 变更记录（更新模块移位、去掉版本括注与日志通知）
+
+| 类型 | 内容 |
+|---|---|
+| 移位 | 「插件更新」区块从「参数设置」页移到「运行状态」页，位置在「当前参数」下方、「运行日志」上方；设置页不再有该区块。 |
+| 去掉 | 概览页标题下的说明文字不再显示「（插件 v1.1.17）」。版本号只在「插件更新」区块的「本机版本」一行显示。 |
+| 去掉 | 点「清空日志」后不再在页面顶部弹「日志已清空」通知，日志框内仍显示「(日志已清空)」。 |
+| 自检 | Node 桩验证：区块顺序为 实时状态 → 当前参数 → 插件更新 → 运行日志；说明文字不含版本号；清空日志与检查更新的顶部通知均为 0 条；设置页无「插件更新」标题。 |
 
 ---
 
