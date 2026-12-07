@@ -7,6 +7,8 @@
 #   tunnel_watchdog_update apply --bg    同上，但立刻返回、在后台装
 #                                        （网页按钮走这条：LuCI 的 RPC 有 20 秒上限，
 #                                          一次完整安装约 20~60 秒，同步做必然报 timeout）
+#   tunnel_watchdog_update result       供网页轮询：输出后台安装的结论
+#                                        （OK x.y.z / ERR 原因 / 最后一行进度 / NONE）
 #
 # 说明：
 #   * 只更新程序文件，绝不覆盖 /etc/config/tunnel_watchdog（那是你的配置）
@@ -169,6 +171,9 @@ cmd_apply() {
 	if [ "$1" = "--bg" ]; then
 		[ -x "$0" ] || die "找不到本脚本自身的路径（$0）"
 
+		# 先清掉上一次的日志：否则网页轮询 result 会读到上次的 OK 误判成功
+		: > "$UPLOG" 2>/dev/null
+
 		if command -v setsid >/dev/null 2>&1; then
 			( setsid "$0" apply </dev/null >"$UPLOG" 2>&1 & )
 		else
@@ -295,11 +300,29 @@ cmd_apply() {
 	restart_services "$acl_changed"
 }
 
+# ---------- result ----------
+# 网页不能直接读 /tmp 下的后台日志（ACL 未授权），所以由它来读：
+#   装完了 → OK x.y.z updated；失败了 → ERR 原因；还在跑 → 最后一行进度。
+# 注意：成功时日志里 OK 之后还有一行「ACL 未变，不重启 rpcd」，
+# 所以不能只看最后一行，要全文件找结论。
+cmd_result() {
+	[ -f "$UPLOG" ] || { echo "NONE"; return 0; }
+
+	if grep -q '^OK ' "$UPLOG" 2>/dev/null; then
+		grep '^OK ' "$UPLOG" | tail -n 1
+	elif grep -q '^ERR ' "$UPLOG" 2>/dev/null; then
+		grep '^ERR ' "$UPLOG" | tail -n 1
+	else
+		tail -n 1 "$UPLOG" 2>/dev/null
+	fi
+}
+
 case "$1" in
-	check) cmd_check ;;
-	apply) cmd_apply "$2" ;;
+	check)  cmd_check ;;
+	apply)  cmd_apply "$2" ;;
+	result) cmd_result ;;
 	*)
-		echo "用法: $0 {check|apply [--bg]}"
+		echo "用法: $0 {check|apply [--bg]|result}"
 		exit 1
 		;;
 esac

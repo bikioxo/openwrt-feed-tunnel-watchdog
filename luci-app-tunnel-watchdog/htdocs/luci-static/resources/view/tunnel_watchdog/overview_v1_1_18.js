@@ -10,7 +10,7 @@ var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.17';
+var VER    = '1.1.18';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -233,25 +233,28 @@ return view.extend({
 			self.doApply(bUpd, bCheck);
 		});
 
+		// 与「当前参数」用同一套 table / th / td 结构，行线与背景保持一致
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, '插件更新'),
 			E('div', { 'class': 'cbi-section-node' }, [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, '本机版本'),
-					E('div', { 'class': 'cbi-value-field' }, versionNode())
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, 'GitHub 上最新'),
-					E('div', { 'class': 'cbi-value-field', 'id': 'tw-upd-remote' }, '尚未检查')
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, '操作'),
-					E('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
-						[ bCheck, bUpd ])
+				E('table', { 'class': 'table' }, [
+					E('tr', { 'class': 'tr' }, [
+						E('td', { 'class': 'th', 'width': '34%' }, '本机版本'),
+						E('td', { 'class': 'td' }, versionNode())
+					]),
+					E('tr', { 'class': 'tr' }, [
+						E('td', { 'class': 'th' }, 'GitHub 上最新'),
+						E('td', { 'class': 'td', 'id': 'tw-upd-remote' }, '尚未检查')
+					]),
+					E('tr', { 'class': 'tr' }, [
+						E('td', { 'class': 'th' }, '操作'),
+						E('td', { 'class': 'td', 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
+							[ bCheck, bUpd ])
+					])
 				]),
 				E('pre', {
 					'id': 'tw-upd-log',
-					'style': 'margin:0;padding:6px 8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
+					'style': 'margin:0;padding:8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
 				}, '')
 			])
 		]);
@@ -305,20 +308,11 @@ return view.extend({
 	// 下载并安装：由 /usr/sbin/tunnel_watchdog_update 完成，
 	// 只覆盖程序文件，/etc/config 里的参数不动。
 	//
-	// 1.1.15：安装不能占着 RPC 跑。LuCI 的 rpcd 调用有 20 秒上限，而一次完整
-	// 安装要 20~60 秒 —— 以前同步执行，界面必然报 "request timeout"（其实文件
-	// 已经装好了，纯属误报）。现在提交为后台任务，界面只负责轮询后端版本号：
-	// 版本变了 = 装完了。
+	// 1.1.15：安装不能占着 RPC 跑（rpcd 有 20 秒上限），改后台执行。
+	// 1.1.18：不再弹确认框；轮询 update 的 result 拿后台结论，版本号只作兜底。
+	//         等满 3 分钟无论结果都刷新一次，不会卡在页面上。
 	doApply: function(bUpd, bCheck) {
 		var self = this;
-		var ok = window.confirm(
-			'将从 GitHub 下载最新版并覆盖程序文件：\n' +
-			'  视图 JS、/usr/sbin/tunnel_watchdog、/etc/init.d、菜单、ACL\n\n' +
-			'不会改动 /etc/config/tunnel_watchdog（你的参数与开关保持原样）。\n' +
-			'安装约 10~60 秒，期间页面会自动等待，完成后自动刷新。\n\n继续？');
-
-		if (!ok)
-			return;
 
 		bUpd.disabled = true;
 		bCheck.disabled = true;
@@ -332,23 +326,25 @@ return view.extend({
 			return guard(fs.exec(UPD, [ 'apply', '--bg' ]), 15000).then(function(r) {
 				var out = String(r.stdout || '').trim();
 
-				if (r.code === -2) {
-					updSay('! 15 秒内没有提交成功：路由器响应很慢，可稍后重试');
-					throw new Error('提交超时');
-				}
-				if (r.code !== 0 || out.indexOf('started') === -1) {
+				if (r.code === -2)
+					throw new Error('提交超时：路由器响应很慢，可稍后重试');
+				if (r.code !== 0 || out.indexOf('started') === -1)
 					throw new Error((out || String(r.stderr || '').trim() || ('退出码 ' + r.code)).split('\n').pop());
-				}
 
-				updSay('④ 后台开始下载安装，等待版本号变化（最多 3 分钟）…');
-				return self.waitVersion(before, 180, function(n) {
-					updSay('   …已等待 ' + n + ' 秒');
+				updSay('④ 后台开始下载安装，完成后页面会自动刷新…');
+				return self.waitUpdate(before, 180, function(msg) {
+					updSay('   ' + msg);
 				});
 			});
 		}).then(function(v) {
-			updSay('✔ 已更新到 v' + v + '，2 秒后刷新');
-			ui.addNotification(null, E('p', {}, '更新完成：v' + v + '，页面即将刷新'), 'success');
-			window.setTimeout(function() { location.reload(); }, 2000);
+			if (!v) {
+				updSay('! 等待超时：安装可能仍在后台继续，2 秒后自动刷新确认');
+				window.setTimeout(function() { location.reload(); }, 2000);
+				return;
+			}
+
+			updSay('✔ 已更新到 v' + v + '，1.5 秒后刷新');
+			window.setTimeout(function() { location.reload(); }, 1500);
 		}).catch(function(e) {
 			var m = (e && e.message) ? e.message : String(e);
 			updSay('✗ ' + m);
@@ -359,34 +355,58 @@ return view.extend({
 		});
 	},
 
-	// 轮询后端脚本里的 VERSION=，等到它跟 before 不同（= 新文件已经 mv 到位）
-	waitVersion: function(before, secs, onTick) {
+	// 轮询后台安装的结论（1.1.18 起 update 提供 result 子命令）：
+	//   OK x.y.z updated → 成功；ERR 原因 → 失败；其他 → 当进度显示
+	// 同时读后端 VERSION= 兜底：升级到 1.1.18 的那一次，设备上还是旧工具，
+	// 没有 result 子命令，只能靠版本号判断。
+	waitUpdate: function(before, secs, onTick) {
 		var waited = 0;
 
 		return new Promise(function(resolve, reject) {
 			function again() {
-				waited += 3;
+				waited += 2;
+
 				if (waited >= secs) {
-					reject(new Error('等待超时（可能网络很慢，稍后刷新页面看版本号）'));
+					resolve(null);
 					return;
 				}
-				if (onTick)
-					onTick(waited);
-				window.setTimeout(tick, 3000);
+
+				window.setTimeout(tick, 2000);
 			}
 
 			function tick() {
-				fs.read(SCRIPT).then(function(txt) {
-					var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
+				Promise.all([
+					L.resolveDefault(fs.exec(UPD, [ 'result' ]), { code: 1, stdout: '' }),
+					L.resolveDefault(fs.read(SCRIPT), '')
+				]).then(function(r) {
+					var out = String((r[0] && r[0].stdout) || '').trim();
+					var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(r[1] || ''));
 
-					if (m && m[1] !== before)
+					// 后端版本变了 = 新文件已经 mv 到位
+					if (m && before && m[1] !== before) {
 						resolve(m[1]);
-					else
-						again();
+						return;
+					}
+
+					var ok = /^OK\s+([0-9][0-9.]*)/.exec(out);
+					if (ok) {
+						resolve(ok[1]);
+						return;
+					}
+
+					if (/^ERR\s+/.test(out)) {
+						reject(new Error(out.replace(/^ERR\s*/, '')));
+						return;
+					}
+
+					if (onTick && out && out !== 'NONE' && out.indexOf('用法') === -1)
+						onTick(out);
+
+					again();
 				}).catch(again);
 			}
 
-			window.setTimeout(tick, 3000);
+			window.setTimeout(tick, 2000);
 		});
 	},
 
