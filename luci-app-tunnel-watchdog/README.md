@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.7-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.8-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -254,6 +254,16 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 界面 | 概览页四个按钮全部「发出即返回」，不再等后台（后台可能在测速/等 settle，最长一分钟）。待机时「守护进程」显示「运行中（待机，已停用检测）」。 |
 | ACL | 新增 `/etc/config/tunnel_watchdog` 写权限、`/tmp/tunnel_watchdog.req` 读写权限。**这一版必须同时更新 acl.d，否则保存会报 Permission denied**。 |
 | 自检 | 标题下印「插件 v1.1.7」；点保存应在 **1 秒内**弹绿色提示并自动刷新。命令行等价验证：`tail -3 /tmp/tunnel_watchdog.log` 出现「检测到配置变更，按新参数继续」。 |
+
+## 六之十、1.1.8 变更记录（甩开框架的按钮 spin，保存过程写在页面上）
+
+| 类型 | 内容 |
+|---|---|
+| 定位 | LuCI 的 `ui.createHandlerFn()` 会给按钮加 `spinning` 并 `disabled=true`，直到处理函数返回的 promise 落定。**只要有一环不落定，按钮就永久转圈**，这与后端快不快无关。前几版一直在这条语义下改后端，方向受限。 |
+| 重写 | 三个按钮改为**自己创建、自己 `addEventListener`**，完全不经 `createHandlerFn`：不存在框架托管按钮状态这条路径。 |
+| 兜底 | 点击后 **2 秒无条件解锁**按钮；6 秒内没走完还会在页面写一行「6 秒仍未返回」。物理上不可能再出现"一直转圈"。 |
+| 可视化 | 页面底部新增保存日志：`① 校验通过（16 项）→ ② 写入 /etc/config（xxx 字节）→ ③ 写入成功，回读校验 → ④ 回读 xxx 字节 → ⑤ 已通知重载`，失败则显示 `✗ 失败：PermissionError/…`。**卡在哪一步、什么错，截图即可定位**。 |
+| 说明 | 保存仍是 1.1.7 的两次纯文件写入（无 exec / 无 uci.apply / 无 restart）。 |
 
 ---
 

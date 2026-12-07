@@ -8,7 +8,7 @@ var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
-var VER    = '1.1.7';
+var VER    = '1.1.8';
 
 var FIELDS = [
 	{
@@ -78,9 +78,19 @@ var FIELDS = [
 ];
 
 var IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/;
+var LOGLINES = [];
 
 function el(tag, attrs, children) {
 	return E(tag, attrs || {}, children || '');
+}
+
+// 保存过程逐步写到页面上，出问题截图即可定位（浏览器控制台不好取证）
+function say(msg) {
+	var n;
+	LOGLINES.push('[' + new Date().toTimeString().slice(0, 8) + '] ' + msg);
+	n = document.getElementById('tw-save-log');
+	if (n)
+		n.textContent = LOGLINES.slice(-10).join('\n');
 }
 
 // 把表单值渲成一份完整的 /etc/config/tunnel_watchdog。
@@ -177,45 +187,77 @@ return view.extend({
 		return null;
 	},
 
-	// 1.1.7：保存 = 两次纯文件写入（写配置 + 放置重载标记），没有任何 exec、
-	// 没有任何 uci apply。守卫进程每秒检查重载标记，读到就按新参数继续，
-	// 所以既不需要重启进程，也不会有「等后台响应」的卡顿。
-	handleApply: function() {
-		var v = this.collect();
-		var err = this.validate(v);
+	// 1.1.8：不再使用 ui.createHandlerFn —— 它会给按钮加 spinning 并一直
+	// 等处理函数返回的 promise 落定，任何一环不返回，按钮就永久转圈。
+	// 这里自己绑 click：按钮 2 秒后无条件解锁，过程逐步写在页面上，
+	// 卡在哪一步一眼就能看到，也方便截图定位。
+	doSave: function(btn) {
+		var done = false;
+		var content, v, err;
 
-		if (err) {
-			ui.addNotification(null, E('p', {}, err), 'warning');
-			return Promise.resolve();
+		LOGLINES.length = 0;
+		btn.disabled = true;
+
+		function finish() {
+			done = true;
+			btn.disabled = false;
 		}
 
-		var content = buildConfig(v);
+		// 无条件兜底：即使 RPC 永不返回，按钮 2 秒后也解锁
+		window.setTimeout(function() { btn.disabled = false; }, 2000);
 
-		return guard(fs.write(CFGF, content), 10000).then(function(r) {
-			// r 为退出码（0 成功）或 guard 的兜底对象
-			if (r && r.code != null && r.code !== 0)
-				throw new Error(((r.stderr || '').trim()) || ('写入退出码 ' + r.code));
+		// 6 秒还没走完就说明某个 RPC 没回来，写进页面日志
+		window.setTimeout(function() {
+			if (!done)
+				say('! 6 秒仍未返回 —— 卡在最后一步 RPC 上（见上一条）');
+		}, 6000);
 
-			// 回读一次，确认真的落盘（这一步是纯 read，极快）
-			return L.resolveDefault(fs.read(CFGF), '').then(function(txt) {
-				if (String(txt).indexOf("option enabled") === -1)
-					throw new Error('写入后回读校验失败，请检查 ACL 是否允许写 /etc/config');
+		try {
+			v = this.collect();
+			err = this.validate(v);
 
-				// 放置重载标记：守护进程 1 秒内就会读到新参数
-				return L.resolveDefault(fs.write(REQ, String(Date.now())), null);
+			if (err) {
+				say('✗ 校验未通过：' + err);
+				finish();
+				ui.addNotification(null, E('p', {}, err), 'warning');
+				return;
+			}
+
+			say('① 校验通过（' + Object.keys(v).length + ' 项）');
+
+			content = buildConfig(v);
+			say('② 写入 ' + CFGF + '（' + content.length + ' 字节）…');
+
+			fs.write(CFGF, content).then(function() {
+				say('③ 写入成功，回读校验…');
+				return fs.read(CFGF);
+			}).then(function(txt) {
+				txt = String(txt || '');
+
+				if (txt.indexOf('option enabled') === -1)
+					throw new Error('回读内容不含 option enabled，ACL 可能不允许写 /etc/config');
+
+				say('④ 回读 ' + txt.length + ' 字节，内容正确');
+
+				return fs.write(REQ, String(Date.now()));
+			}).then(function() {
+				say('⑤ 已通知守护进程重载，1.2 秒后自动刷新');
+				finish();
+				ui.addNotification(null, E('p', {},
+					'已保存。守护进程会在 1 秒内按新参数继续' +
+					(v.enabled === '1' ? '' : '（已停用，进入待机）')), 'success');
+				window.setTimeout(function() { location.reload(); }, 1200);
+			}).catch(function(e) {
+				var m = (e && e.name ? e.name + ': ' : '') + (e && e.message ? e.message : e);
+				say('✗ 失败：' + m);
+				finish();
+				ui.addNotification(null, E('p', {}, '保存失败：' + m), 'error');
 			});
-		}).then(function() {
-			ui.addNotification(null, E('p', {},
-				'已保存。守护进程会在 1 秒内按新参数继续' +
-				(v.enabled === '1' ? '（首轮检测仍在原周期内进行）' : '（已停用，进入待机）')),
-				'success');
-
-			window.setTimeout(function() { location.reload(); }, 1200);
-		}).catch(function(e) {
-			ui.addNotification(null, E('p', {},
-				'保存失败：' + (e && e.message ? e.message : e) +
-				'（可用命令行 uci set ... 后 uci commit 手工写入）'), 'error');
-		});
+		}
+		catch (e) {
+			say('✗ 异常：' + (e && e.message ? e.message : String(e)));
+			finish();
+		}
 	},
 
 	// 「放弃修改」= 回到 /etc/config 里已保存的值
@@ -300,8 +342,35 @@ return view.extend({
 		]);
 	},
 
+	// 自己画并自己绑事件：完全不经过 ui.createHandlerFn，
+	// 因此不存在「框架等 promise 落定 → 按钮一直 spinning」这条路径。
+	renderActions: function() {
+		var self = this;
+		var bSave = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-apply' }, '保存并应用');
+		var bDef  = el('button', { 'type': 'button', 'class': 'btn cbi-button' }, '填入默认值');
+		var bRst  = el('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-reset' }, '放弃修改');
+
+		bSave.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			self.doSave(bSave);
+		});
+
+		bDef.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			self.handleDefaults();
+		});
+
+		bRst.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			self.handleRevert();
+		});
+
+		return el('div', { 'class': 'cbi-page-actions' }, [ bSave, ' ', bDef, ' ', bRst ]);
+	},
+
 	render: function() {
 		var self = this;
+		var actions = this.renderActions();
 
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
@@ -331,22 +400,13 @@ return view.extend({
 				])
 			]),
 
-			el('div', { 'class': 'cbi-page-actions' }, [
-				el('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, 'handleApply')
-				}, '保存并应用'),
-				' ',
-				el('button', {
-					'class': 'btn cbi-button',
-					'click': ui.createHandlerFn(this, 'handleDefaults')
-				}, '填入默认值'),
-				' ',
-				el('button', {
-					'class': 'btn cbi-button cbi-button-reset',
-					'click': ui.createHandlerFn(this, 'handleRevert')
-				}, '放弃修改')
-			])
+			// 保存过程日志（1.1.8 起）——卡在哪一步一目了然
+			el('pre', {
+				'id': 'tw-save-log',
+				'style': 'margin:0;padding:6px 8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
+			}),
+
+			actions
 		]);
 
 		return body;
