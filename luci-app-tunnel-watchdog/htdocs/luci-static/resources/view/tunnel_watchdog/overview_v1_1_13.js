@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
 var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.12';
+var VER    = '1.1.13';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],

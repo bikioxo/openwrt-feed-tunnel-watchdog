@@ -1,0 +1,239 @@
+#!/bin/sh
+# ============================================================
+# 隧道守护 · 自更新工具
+#
+#   tunnel_watchdog_update check   查 GitHub 上有没有新版本，输出一行 JSON
+#   tunnel_watchdog_update apply   下载并安装最新版（只覆盖程序文件）
+#
+# 说明：
+#   * 只更新程序文件，绝不覆盖 /etc/config/tunnel_watchdog（那是你的配置）
+#   * 多个镜像依次尝试，适配国内网络（raw / jsDelivr / gitmirror / 加速代理）
+#   * 版本号取自 /usr/sbin/tunnel_watchdog 的 VERSION= 与远端 Makefile 的
+#     PKG_VERSION 比较，不做任何猜测
+# ============================================================
+
+REPO=bikioxo/openwrt-feed-tunnel-watchdog
+BRANCH=main
+PKG=luci-app-tunnel-watchdog
+RELPATH=$PKG
+
+# 目标路径（TW_* 环境变量仅供本地自测覆盖，正常使用不用管）
+MAIN=${TW_MAIN:-/usr/sbin/tunnel_watchdog}
+SELF=${TW_SELF:-/usr/sbin/tunnel_watchdog_update}
+DST_BIN=${TW_DST_BIN:-/usr/sbin}
+DST_INIT=${TW_DST_INIT:-/etc/init.d}
+DST_WWW=${TW_DST_WWW:-/www/luci-static/resources/view/tunnel_watchdog}
+DST_MENU=${TW_DST_MENU:-/usr/share/luci/menu.d}
+DST_ACL=${TW_DST_ACL:-/usr/share/rpcd/acl.d}
+
+MIRRORS=${TW_MIRRORS:-"
+https://raw.githubusercontent.com/$REPO/$BRANCH
+https://cdn.jsdelivr.net/gh/$REPO@$BRANCH
+https://raw.gitmirror.com/$REPO/$BRANCH
+https://ghfast.top/https://raw.githubusercontent.com/$REPO/$BRANCH
+https://gh-proxy.com/https://raw.githubusercontent.com/$REPO/$BRANCH
+"}
+
+TMP=/tmp/tw-update.$$
+mkdir -p "$TMP" 2>/dev/null
+
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+die() {
+	echo "ERR $*"
+	exit 1
+}
+
+# ---------- 下载：按镜像顺序试，成功即止 ----------
+fetch() {
+	local rel="$1" out="$2" base
+
+	for base in $MIRRORS; do
+		rm -f "$out"
+
+		if command -v wget >/dev/null 2>&1; then
+			wget -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
+		elif command -v uclient-fetch >/dev/null 2>&1; then
+			uclient-fetch -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
+		else
+			echo "ERR 路由器上既没有 wget 也没有 uclient-fetch"
+			return 2
+		fi
+
+		if [ -s "$out" ] && [ "$(wc -c <"$out")" -gt 100 ]; then
+			return 0
+		fi
+	done
+
+	rm -f "$out"
+	return 1
+}
+
+local_version() {
+	sed -n 's/^VERSION=\([0-9][0-9.]*\).*/\1/p' "$MAIN" 2>/dev/null | head -1
+}
+
+remote_version() {
+	local f="$TMP/Makefile" v
+
+	fetch "$RELPATH/Makefile" "$f" || return 1
+	v=$(sed -n 's/^PKG_VERSION:=\([0-9][0-9.]*\).*/\1/p' "$f" | head -1)
+	[ -n "$v" ] || return 1
+	echo "$v"
+}
+
+# $1 是否比 $2 新（均为 x.y.z 形式）
+ver_gt() {
+	local a="$1" b="$2" i=1 x y
+
+	while [ "$i" -le 6 ]; do
+		x=$(echo "$a" | cut -d. -f"$i")
+		y=$(echo "$b" | cut -d. -f"$i")
+		[ -z "$x" ] && x=0
+		[ -z "$y" ] && y=0
+
+		if [ "$x" -gt "$y" ] 2>/dev/null; then
+			return 0
+		fi
+		if [ "$x" -lt "$y" ] 2>/dev/null; then
+			return 1
+		fi
+
+		i=$((i + 1))
+	done
+
+	return 1
+}
+
+# ---------- check ----------
+cmd_check() {
+	local cur rv newer=0
+
+	cur=$(local_version)
+	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
+
+	rv=$(remote_version)
+	if [ -z "$rv" ]; then
+		echo '{"ok":0,"local":"'"$cur"'","error":"无法访问 GitHub（所有镜像均失败）"}'
+		return 0
+	fi
+
+	ver_gt "$rv" "$cur" && newer=1
+
+	echo '{"ok":1,"local":"'"$cur"'","remote":"'"$rv"'","newer":'"$newer"'}'
+}
+
+# ---------- apply ----------
+cmd_apply() {
+	local cur rv name names n=0
+
+	cur=$(local_version)
+	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
+
+	mkdir -p "$TMP/js" || die "无法创建临时目录 $TMP"
+
+	rv=$(remote_version)
+	[ -n "$rv" ] || die "无法访问 GitHub（所有镜像均失败；若路由器缺证书请 opkg install ca-bundle）"
+
+	echo "远端 $rv / 本机 $cur"
+
+	if ! ver_gt "$rv" "$cur"; then
+		echo "OK $cur already-latest"
+		return 0
+	fi
+
+	# 先取菜单，从它的 path 解析出这一版用哪几个视图文件 ——
+	# 这样以后前端再改名，本脚本也不用跟着改
+	fetch "$RELPATH/root/usr/share/luci/menu.d/$PKG.json" "$TMP/menu.json" \
+		|| die "菜单文件下载失败"
+	grep -q '"path"' "$TMP/menu.json" || die "菜单文件内容异常"
+
+	# 注意结尾 tr：names 必须是空格分隔，后面用 case 做成员判断才匹配得上
+	names=$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"tunnel_watchdog\/\([A-Za-z0-9_]*\)".*/\1/p' \
+		"$TMP/menu.json" | sort -u | tr '\n' ' ')
+	[ -n "$names" ] || die "菜单里没解析到视图路径"
+
+	for name in $names; do
+		fetch "$RELPATH/htdocs/luci-static/resources/view/tunnel_watchdog/$name.js" "$TMP/js/$name.js" \
+			|| die "视图 $name.js 下载失败"
+		grep -q 'view.extend' "$TMP/js/$name.js" || die "视图 $name.js 内容异常"
+		n=$((n + 1))
+		echo "视图 $name.js 就绪"
+	done
+
+	fetch "$RELPATH/root/usr/sbin/tunnel_watchdog" "$TMP/tunnel_watchdog" || die "后端脚本下载失败"
+	grep -q '^VERSION=' "$TMP/tunnel_watchdog" || die "后端脚本内容异常"
+
+	fetch "$RELPATH/root/etc/init.d/tunnel-watchdog" "$TMP/init" || die "init 脚本下载失败"
+	grep -q 'start_service' "$TMP/init" || die "init 脚本内容异常"
+
+	fetch "$RELPATH/root/usr/share/rpcd/acl.d/$PKG.json" "$TMP/acl.json" || die "ACL 下载失败"
+	grep -q 'luci-app-tunnel-watchdog' "$TMP/acl.json" || die "ACL 内容异常"
+
+	# 自更新工具本身（新版可能改了下载逻辑）；拿不到就跳过，不影响本次更新
+	fetch "$RELPATH/root/usr/sbin/tunnel_watchdog_update" "$TMP/updater" \
+		&& grep -q 'tunnel_watchdog_update' "$TMP/updater" \
+		|| rm -f "$TMP/updater"
+
+	# ---------- 安装 ----------
+	mkdir -p "$DST_WWW" "$DST_MENU" "$DST_ACL" "$DST_BIN" "$DST_INIT" \
+		|| die "无法创建目标目录"
+
+	for name in $names; do
+		cp -f "$TMP/js/$name.js" "$DST_WWW/$name.js" || die "写入 $name.js 失败"
+		chmod 644 "$DST_WWW/$name.js"
+	done
+
+	# 清掉旧版本的视图文件（文件名带版本号，不清会越积越多）
+	for f in "$DST_WWW"/settings_v*.js "$DST_WWW"/overview_v*.js; do
+		[ -f "$f" ] || continue
+		case " $names " in
+			*" $(basename "$f" .js) "*) ;;
+			*) rm -f "$f" ;;
+		esac
+	done
+
+	cp -f "$TMP/menu.json" "$DST_MENU/$PKG.json" && chmod 644 "$DST_MENU/$PKG.json" \
+		|| die "写入菜单失败"
+	cp -f "$TMP/acl.json" "$DST_ACL/$PKG.json" && chmod 644 "$DST_ACL/$PKG.json" \
+		|| die "写入 ACL 失败"
+
+	# 脚本先写 .new 再 mv：正在运行的旧脚本不会被写到一半
+	cp -f "$TMP/tunnel_watchdog" "$DST_BIN/.tunnel_watchdog.new" \
+		&& chmod 755 "$DST_BIN/.tunnel_watchdog.new" \
+		&& mv -f "$DST_BIN/.tunnel_watchdog.new" "$DST_BIN/tunnel_watchdog" \
+		|| die "写入后端脚本失败"
+
+	if [ -s "$TMP/updater" ]; then
+		cp -f "$TMP/updater" "$DST_BIN/.tunnel_watchdog_update.new" \
+			&& chmod 755 "$DST_BIN/.tunnel_watchdog_update.new" \
+			&& mv -f "$DST_BIN/.tunnel_watchdog_update.new" "$SELF" \
+			|| echo "(自更新工具替换失败，不影响本次更新)"
+	fi
+
+	cp -f "$TMP/init" "$DST_INIT/.tunnel-watchdog.new" \
+		&& chmod 755 "$DST_INIT/.tunnel-watchdog.new" \
+		&& mv -f "$DST_INIT/.tunnel-watchdog.new" "$DST_INIT/tunnel-watchdog" \
+		|| die "写入 init 脚本失败"
+
+	echo "已安装 $n 个视图文件 + 后端脚本 + init + 菜单 + ACL"
+
+	# 新菜单/ACL 生效，并清掉 LuCI 的模块索引缓存
+	rm -f /tmp/luci-indexcache* 2>/dev/null
+	[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1
+
+	# 后端脚本换了，守护进程需要重新加载（后台做，别拖住界面请求）
+	( sleep 1; "$DST_INIT/tunnel-watchdog" restart ) </dev/null >/dev/null 2>&1 &
+
+	echo "OK $rv updated"
+}
+
+case "$1" in
+	check) cmd_check ;;
+	apply) cmd_apply ;;
+	*)
+		echo "用法: $0 {check|apply}"
+		exit 1
+		;;
+esac

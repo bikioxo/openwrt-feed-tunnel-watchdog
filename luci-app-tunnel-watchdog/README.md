@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.12-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.13-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -142,6 +142,10 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 /usr/sbin/tunnel_watchdog enable     # 置 enabled=1 并 enable+start（界面「启用守护」走这条）
 /usr/sbin/tunnel_watchdog status     # 打印状态 JSON
 /usr/sbin/tunnel_watchdog clearlog
+/usr/sbin/tunnel_watchdog version    # 打印后端版本号
+
+/usr/sbin/tunnel_watchdog_update check   # 查 GitHub 有无新版，输出一行 JSON
+/usr/sbin/tunnel_watchdog_update apply   # 下载并安装最新版（只覆盖程序文件）
 ```
 
 运行时文件都在 `/tmp`：`tunnel_watchdog.log` / `.status.json` / `.state` / `.lockdir` / `.failts`。
@@ -304,6 +308,19 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 命名约定 | 视图文件名改为带完整版本号：`settings_v1_1_12.js` / `overview_v1_1_12.js`（此前是 `_v19` 这种简写，11 之后容易读错）。目的仍是绕开 LuCI 静态资源 `?v=` 取自固件版本所导致的浏览器缓存，**每次改前端必须同时改文件名与 `menu.d` 的 path**。 |
 | 验证 | Node 桩环境实跑两页：后端为 1.1.11 时 span 文本 = `插件 v1.1.12 · 后端 1.1.11`；后端也是 1.1.12 时为 `插件 v1.1.12`；保存/校验/四个按钮调用均正常。 |
 
+## 六之十五、1.1.13 变更记录（界面里检查更新 / 一键更新）
+
+| 类型 | 内容 |
+|---|---|
+| 新增 | 「参数设置」页多了一个 **插件更新** 区块：显示本机版本与 GitHub 上最新版本，两个按钮 —— 「检查更新」只查不动文件，「立即更新」下载并安装。 |
+| 新增 | `/usr/sbin/tunnel_watchdog_update`：`check` 输出一行 JSON（本机版、远端版、是否有新版）；`apply` 下载并安装。版本号取自后端脚本的 `VERSION=` 与远端 `Makefile` 的 `PKG_VERSION`，纯数字比较。 |
+| 下载 | 依次尝试 5 个地址：`raw.githubusercontent.com` → `cdn.jsdelivr.net`（jsDelivr 的 GitHub 镜像）→ `raw.gitmirror.com` → `ghfast.top` → `gh-proxy.com`。任一成功即止，全部失败会明确报「无法访问 GitHub」，不会静默什么都不做。 |
+| 更新范围 | 视图 JS、`/usr/sbin/tunnel_watchdog`、`/etc/init.d/tunnel-watchdog`、菜单 JSON、ACL JSON，以及更新工具自身。**`/etc/config/tunnel_watchdog` 永不覆盖**（你的参数和 `enabled` 保持原样）。旧版本的视图文件会被清掉，不堆积。 |
+| 安全 | 每个文件下载后校验（视图须含 `view.extend`、后端须含 `VERSION=`、init 须含 `start_service`、ACL 须含包名），大小与内容都不对就中止，不会装半套。脚本一律先写 `.new` 再 `mv`，正在运行的旧脚本不会被写坏。 |
+| 生效 | 安装后清 `/tmp/luci-indexcache*` 并 `rpcd restart`，后台重启守护进程加载新后端；前端文件名带版本号，所以刷新一定拿到新页面，不受浏览器缓存影响。 |
+| 界面 | 两个按钮都不经 `ui.createHandlerFn`；检查 30 秒、更新 120 秒各有硬超时，超时也只会提示，不会永久转圈。过程逐行写在页面上（访问哪个镜像、装了哪些文件、结论），失败截图即可定位。 |
+| **首次例外** | 自更新工具本身要靠 1.1.13 才装得上。所以**这一次仍要手工传一次文件**，之后就能用按钮了。 |
+
 ---
 
 ## 七、排错
@@ -313,6 +330,8 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 菜单里没有「隧道守护」 | `ls /usr/share/luci/menu.d/` 确认 json 在；`/etc/init.d/rpcd restart`；强制刷新浏览器 |
 | 页面打开报 Permission denied | ACL 未加载，`/etc/init.d/rpcd restart`；确认 `/usr/share/rpcd/acl.d/luci-app-tunnel-watchdog.json` 存在 |
 | 保存提示 Permission denied | ACL 里没有 `/etc/config/tunnel_watchdog` 的 write 权限（1.1.7 起才有）。用新版 acl.d 覆盖后 `/etc/init.d/rpcd restart` |
+| 检查更新报「无法访问 GitHub」 | 路由器出网被拦或缺少根证书。`opkg install ca-bundle` 后重试；仍不行就在电脑上下载仓库，手工覆盖 `/usr/sbin/tunnel_watchdog_update` 与视图 JS |
+| 更新后界面还是旧版 | 关掉再打开一次页面；仍旧则 `grep \"path\" /usr/share/luci/menu.d/luci-app-tunnel-watchdog.json` 看是否已指向新文件名 |
 | 保存成功但参数没变 | `tail -3 /tmp/tunnel_watchdog.log` 看有没有「检测到配置变更」；没有就是 `/tmp/tunnel_watchdog.req` 写不进去 |
 | 状态页一直「未运行」 | `uci get tunnel_watchdog.settings.enabled`；`logread -e tunnel-watchdog` |
 | 日志里「未安装 iperf3」 | `opkg install iperf3` |

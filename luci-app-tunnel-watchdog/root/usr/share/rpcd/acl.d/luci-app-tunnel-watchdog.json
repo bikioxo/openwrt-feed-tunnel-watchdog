@@ -8,6 +8,7 @@
 				"/tmp/tunnel_watchdog.req": [ "read" ],
 				"/etc/config/tunnel_watchdog": [ "read" ],
 				"/usr/sbin/tunnel_watchdog": [ "exec" ],
+				"/usr/sbin/tunnel_watchdog_update": [ "exec" ],
 				"/etc/init.d/tunnel-watchdog": [ "exec" ]
 			},
 			"uci": [ "tunnel_watchdog" ]
@@ -17,6 +18,7 @@
 				"/etc/config/tunnel_watchdog": [ "write" ],
 				"/tmp/tunnel_watchdog.req": [ "write" ],
 				"/usr/sbin/tunnel_watchdog": [ "exec" ],
+				"/usr/sbin/tunnel_watchdog_update": [ "exec" ],
 				"/etc/init.d/tunnel-watchdog": [ "exec" ]
 			},
 			"uci": [ "tunnel_watchdog" ]

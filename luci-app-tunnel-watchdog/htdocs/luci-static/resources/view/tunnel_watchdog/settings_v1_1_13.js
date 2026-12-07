@@ -9,7 +9,8 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.12';                        // 本文件的版本（前端）
+var UPD    = '/usr/sbin/tunnel_watchdog_update';  // 检查/执行自更新
+var VER    = '1.1.13';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -114,6 +115,20 @@ function say(msg) {
 	n = document.getElementById('tw-save-log');
 	if (n)
 		n.textContent = LOGLINES.slice(-10).join('\n');
+}
+
+function setText(id, text) {
+	var n = document.getElementById(id);
+	if (n)
+		n.textContent = text;
+}
+
+// ---------- 插件更新：过程写在页面上 ----------
+var UPDLOG = [];
+
+function updSay(msg) {
+	UPDLOG.push('[' + new Date().toTimeString().slice(0, 8) + '] ' + msg);
+	setText('tw-upd-log', UPDLOG.slice(-8).join('\n'));
 }
 
 // 把表单值渲成一份完整的 /etc/config/tunnel_watchdog。
@@ -314,6 +329,151 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, '已填入默认值，需点击「保存并应用」才会生效'), 'info');
 	},
 
+	// ================= 插件更新 =================
+	// 两个按钮同样自己绑事件，不用 ui.createHandlerFn；
+	// 检查 30 秒、更新 120 秒各有硬超时，按钮不会永久转圈。
+	renderUpdate: function() {
+		var self = this;
+		var bCheck = el('button', {
+			'type': 'button', 'class': 'btn cbi-button cbi-button-action'
+		}, '检查更新');
+		var bUpd = el('button', {
+			'type': 'button', 'class': 'btn cbi-button cbi-button-apply'
+		}, '立即更新');
+
+		bUpd.disabled = true;
+		bUpd.style.opacity = '0.5';
+
+		bCheck.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			self.doCheck(bCheck, bUpd);
+		});
+
+		bUpd.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			self.doApply(bUpd, bCheck);
+		});
+
+		return el('div', { 'class': 'cbi-section' }, [
+			el('h3', {}, '插件更新'),
+			el('div', { 'class': 'cbi-section-node' }, [
+				el('div', { 'class': 'cbi-value' }, [
+					el('label', { 'class': 'cbi-value-title' }, '本机版本'),
+					el('div', { 'class': 'cbi-value-field' }, versionNode())
+				]),
+				el('div', { 'class': 'cbi-value' }, [
+					el('label', { 'class': 'cbi-value-title' }, 'GitHub 上最新'),
+					el('div', { 'class': 'cbi-value-field', 'id': 'tw-upd-remote' }, '尚未检查')
+				]),
+				el('div', { 'class': 'cbi-value' }, [
+					el('label', { 'class': 'cbi-value-title' }, '操作'),
+					el('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
+						[ bCheck, bUpd ])
+				]),
+				el('pre', {
+					'id': 'tw-upd-log',
+					'style': 'margin:0;padding:6px 8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
+				}, '')
+			])
+		]);
+	},
+
+	// 只查版本，不动任何文件
+	doCheck: function(bCheck, bUpd) {
+		UPDLOG.length = 0;
+		bCheck.disabled = true;
+		setText('tw-upd-remote', '检查中…');
+		updSay('① 正在访问 GitHub（依次尝试 5 个镜像，最多 30 秒）…');
+
+		guard(fs.exec(UPD, [ 'check' ]), 30000).then(function(r) {
+			bCheck.disabled = false;
+
+			if (r.code === -2) {
+				updSay('! 30 秒无响应：路由器出网很慢或被拦截，可稍后重试');
+				setText('tw-upd-remote', '检查超时');
+				return;
+			}
+
+			var out = String(r.stdout || '').trim();
+			var m = /\{[^\n]*\}/.exec(out);
+			var j = null;
+
+			try { j = m ? JSON.parse(m[0]) : null; } catch (e) { j = null; }
+
+			if (!j || !j.ok) {
+				var why = (j && j.error) || (String(r.stderr || '').trim()) || '返回内容无法解析';
+				updSay('✗ ' + why);
+				setText('tw-upd-remote', '检查失败');
+				ui.addNotification(null, E('p', {}, '检查更新失败：' + why), 'error');
+				return;
+			}
+
+			setText('tw-upd-remote', 'v' + j.remote);
+
+			if (j.newer) {
+				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「立即更新」');
+				bUpd.disabled = false;
+				bUpd.style.opacity = '';
+				ui.addNotification(null, E('p', {}, '发现新版本 v' + j.remote), 'success');
+			}
+			else {
+				updSay('② 已是最新（本机 v' + j.local + '）');
+				bUpd.disabled = true;
+				bUpd.style.opacity = '0.5';
+				ui.addNotification(null, E('p', {}, '已是最新版本 v' + j.local), 'info');
+			}
+		});
+	},
+
+	// 下载并安装：由 /usr/sbin/tunnel_watchdog_update 完成，
+	// 只覆盖程序文件，/etc/config 里的参数不动
+	doApply: function(bUpd, bCheck) {
+		var ok = window.confirm(
+			'将从 GitHub 下载最新版并覆盖程序文件：\n' +
+			'  视图 JS、/usr/sbin/tunnel_watchdog、/etc/init.d、菜单、ACL\n\n' +
+			'不会改动 /etc/config/tunnel_watchdog（你的参数与开关保持原样）。\n' +
+			'完成后页面会自动刷新。\n\n继续？');
+
+		if (!ok)
+			return;
+
+		bUpd.disabled = true;
+		bCheck.disabled = true;
+		updSay('③ 开始下载安装（约 10~60 秒，请勿关闭页面）…');
+
+		guard(fs.exec(UPD, [ 'apply' ]), 120000).then(function(r) {
+			bUpd.disabled = false;
+			bCheck.disabled = false;
+
+			var out = String(r.stdout || '').trim();
+			var lines = out ? out.split('\n') : [];
+			var last = lines.length ? lines[lines.length - 1] : '';
+
+			// 最后一行是 OK/ERR 结论，单独处理，不重复打印
+			lines.slice(0, -1).forEach(function(l) {
+				if (l)
+					updSay('   ' + l);
+			});
+
+			if (r.code === -2) {
+				updSay('! 120 秒无响应：更新可能仍在后台继续，稍后刷新本页看版本号');
+				return;
+			}
+
+			if (r.code !== 0 || last.indexOf('OK ') !== 0) {
+				var why = last.replace(/^ERR\s*/, '') ||
+					(String(r.stderr || '').trim()) || ('退出码 ' + r.code);
+				updSay('✗ 更新失败：' + why);
+				ui.addNotification(null, E('p', {}, '更新失败：' + why), 'error');
+				return;
+			}
+
+			updSay('✔ 已更新到 ' + last.replace(/^OK\s*/, '').replace(/\s.*$/, '') + '，1.8 秒后刷新');
+			ui.addNotification(null, E('p', {}, '更新完成，页面即将刷新'), 'success');
+			window.setTimeout(function() { location.reload(); }, 1800);
+		});
+	},
+
 	renderField: function(f) {
 		var val = this.value(f.key, f.def);
 		var id = 'tw_' + f.key;
@@ -412,6 +572,8 @@ return view.extend({
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
 			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
 			this.renderSection('日志', [ 'log_max_kb' ]),
+
+			this.renderUpdate(),
 
 			el('div', { 'class': 'cbi-section' }, [
 				el('h3', {}, '判定逻辑'),

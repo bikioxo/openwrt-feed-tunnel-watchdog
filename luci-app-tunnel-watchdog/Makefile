@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-tunnel-watchdog
-PKG_VERSION:=1.1.12
+PKG_VERSION:=1.1.13
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Biki
@@ -54,6 +54,7 @@ endef
 define Package/luci-app-tunnel-watchdog/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) ./root/usr/sbin/tunnel_watchdog $(1)/usr/sbin/tunnel_watchdog
+	$(INSTALL_BIN) ./root/usr/sbin/tunnel_watchdog_update $(1)/usr/sbin/tunnel_watchdog_update
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/tunnel_watchdog $(1)/etc/config/tunnel_watchdog
 	$(INSTALL_DIR) $(1)/etc/init.d
@@ -63,8 +64,8 @@ define Package/luci-app-tunnel-watchdog/install
 	$(INSTALL_DIR) $(1)/etc/rc.d
 	$(LN) ../init.d/tunnel-watchdog $(1)/etc/rc.d/S95tunnel-watchdog
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/tunnel_watchdog
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/overview_v1_1_12.js $(1)/www/luci-static/resources/view/tunnel_watchdog/overview_v1_1_12.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/settings_v1_1_12.js $(1)/www/luci-static/resources/view/tunnel_watchdog/settings_v1_1_12.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/overview_v1_1_13.js $(1)/www/luci-static/resources/view/tunnel_watchdog/overview_v1_1_13.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/tunnel_watchdog/settings_v1_1_13.js $(1)/www/luci-static/resources/view/tunnel_watchdog/settings_v1_1_13.js
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json $(1)/usr/share/luci/menu.d/luci-app-tunnel-watchdog.json
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
