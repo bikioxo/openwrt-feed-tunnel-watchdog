@@ -70,7 +70,7 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
 拷到路由器安装：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.8-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.9-1_all.ipk
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
@@ -264,6 +264,15 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 兜底 | 点击后 **2 秒无条件解锁**按钮；6 秒内没走完还会在页面写一行「6 秒仍未返回」。物理上不可能再出现"一直转圈"。 |
 | 可视化 | 页面底部新增保存日志：`① 校验通过（16 项）→ ② 写入 /etc/config（xxx 字节）→ ③ 写入成功，回读校验 → ④ 回读 xxx 字节 → ⑤ 已通知重载`，失败则显示 `✗ 失败：PermissionError/…`。**卡在哪一步、什么错，截图即可定位**。 |
 | 说明 | 保存仍是 1.1.7 的两次纯文件写入（无 exec / 无 uci.apply / 无 restart）。 |
+
+## 六之十一、1.1.9 变更记录（真正的原因：一个大小写笔误）
+
+| 类型 | 内容 |
+|---|---|
+| **根因** | `settings.js` 里声明的是 `var IPV4 = /.../`，而 `validate()` 写的是 `IPv4.test(s)`。点「保存并应用」→ 校验第一个 IP 字段就抛 `ReferenceError: IPv4 is not defined`。异常在 `ui.createHandlerFn` 里是**同步抛出**的：`t.classList.add('spinning')` 已经执行，而 `Promise.resolve(fn.apply(...)).finally(...)` 这一行根本没机会执行 → 按钮永久转圈、`fs.exec`/`fs.write` 一次都没跑过。这个笔误从 1.1.0 就在，前面所有「后端卡住」的判断都是被它误导的。 |
+| 修复 | `IPv4` → `IPV4`。 |
+| 验证 | 用 Node 桩环境**真正执行**两页视图：`render()` 正常、`doSave()` 写出完整配置并写入重载标记、`validate()` 能正确拦住非法 IP 与空值、概览页四个按钮调用的命令都正确。此前只做 `node --check`（语法）检查，抓不到运行时 ReferenceError。 |
+| 附带 | 1.1.8 的「保存过程写在页面上」正是揪出这个错误的关键：页面上直接打印了 `✗ 异常：IPv4 is not defined`。该日志保留。 |
 
 ---
 

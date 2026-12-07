@@ -8,7 +8,7 @@ var CONFIG = 'tunnel_watchdog';
 var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
-var VER    = '1.1.8';
+var VER    = '1.1.9';
 
 var FIELDS = [
 	{
@@ -169,7 +169,7 @@ return view.extend({
 				return '「%s」不能为空'.format(f.title);
 
 			if (f.type === 'ip') {
-				if (!IPv4.test(s))
+				if (!IPV4.test(s))
 					return '「%s」不是合法的 IPv4 地址'.format(f.title);
 				continue;
 			}
