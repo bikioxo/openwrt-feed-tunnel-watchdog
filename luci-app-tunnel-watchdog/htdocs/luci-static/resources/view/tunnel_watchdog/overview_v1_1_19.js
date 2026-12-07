@@ -9,8 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var LOGF   = '/tmp/tunnel_watchdog.log';
-var VER    = '1.1.18';
+var VER    = '1.1.19';
 
 var STATE = {
 	ok:          [ '链路正常', 'success' ],
@@ -53,13 +52,6 @@ function fmtTime(ts) {
 	return '%s-%s-%s %s:%s:%s'.format(
 		d.getFullYear(), two(d.getMonth() + 1), two(d.getDate()),
 		two(d.getHours()), two(d.getMinutes()), two(d.getSeconds()));
-}
-
-function tail(text, lines) {
-	var arr = (text || '').replace(/\s+$/, '').split('\n');
-	if (arr.length > lines)
-		arr = arr.slice(arr.length - lines);
-	return arr.join('\n');
 }
 
 // 下次检测时间：后端等待期间每 30 秒刷新一次 next（epoch 秒）。
@@ -173,8 +165,7 @@ return view.extend({
 		return Promise.all([
 			L.resolveDefault(uci.load('tunnel_watchdog'), null),
 			L.resolveDefault(fs.read(STATUS), '{}'),
-			L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' }),
-			L.resolveDefault(fs.read(LOGF), '')
+			L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' })
 		]);
 	},
 
@@ -205,12 +196,6 @@ return view.extend({
 		return Promise.resolve();
 	},
 
-	handleClear: function() {
-		L.resolveDefault(fs.exec(SCRIPT, [ 'clearlog' ]), null);
-		setText('tw-log', '(日志已清空)');
-		return Promise.resolve();
-	},
-
 	renderUpdate: function() {
 		var self = this;
 		var bCheck = E('button', {
@@ -233,24 +218,23 @@ return view.extend({
 			self.doApply(bUpd, bCheck);
 		});
 
-		// 与「当前参数」用同一套 table / th / td 结构，行线与背景保持一致
+		// 与「当前参数」同一套 table / th / td 结构。
+		// 注意别给 td 加 display:flex —— 那会让它不再是表格单元格，
+		// 整行宽度塌掉，按钮就跑到左边、跟上面几行的值对不齐了。
+		function urow(label, id, content) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, label),
+				E('td', { 'class': 'td', 'id': id }, content)
+			]);
+		}
+
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, '插件更新'),
 			E('div', { 'class': 'cbi-section-node' }, [
 				E('table', { 'class': 'table' }, [
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'th', 'width': '34%' }, '本机版本'),
-						E('td', { 'class': 'td' }, versionNode())
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'th' }, 'GitHub 上最新'),
-						E('td', { 'class': 'td', 'id': 'tw-upd-remote' }, '尚未检查')
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'th' }, '操作'),
-						E('td', { 'class': 'td', 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
-							[ bCheck, bUpd ])
-					])
+					urow('本机版本', null, versionNode()),
+					urow('GitHub 上最新', 'tw-upd-remote', '尚未检查'),
+					urow('操作', null, E('span', { 'class': 'tw-btn-row' }, [ bCheck, ' ', bUpd ]))
 				]),
 				E('pre', {
 					'id': 'tw-upd-log',
@@ -310,7 +294,7 @@ return view.extend({
 	//
 	// 1.1.15：安装不能占着 RPC 跑（rpcd 有 20 秒上限），改后台执行。
 	// 1.1.18：不再弹确认框；轮询 update 的 result 拿后台结论，版本号只作兜底。
-	//         等满 3 分钟无论结果都刷新一次，不会卡在页面上。
+	//         等满 1 分钟无论结果都刷新一次，不会卡在页面上。
 	doApply: function(bUpd, bCheck) {
 		var self = this;
 
@@ -332,7 +316,7 @@ return view.extend({
 					throw new Error((out || String(r.stderr || '').trim() || ('退出码 ' + r.code)).split('\n').pop());
 
 				updSay('④ 后台开始下载安装，完成后页面会自动刷新…');
-				return self.waitUpdate(before, 180, function(msg) {
+				return self.waitUpdate(before, 60, function(msg) {
 					updSay('   ' + msg);
 				});
 			});
@@ -414,7 +398,6 @@ return view.extend({
 		var self = this;
 		var st = parse(data[1]);
 		var running = !!(data[2] && data[2].code === 0);
-		var logtxt = data[3] || '';
 
 		// 当前参数先算出来：这些值只在渲染时确定，必须直接写进单元格。
 		// （渲染阶段 DOM 还没挂到页面上，setText() 会全部落空 → 表格永远显示「—」）
@@ -477,16 +460,6 @@ return view.extend({
 
 			self.renderUpdate(),
 
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '运行日志'),
-				E('div', { 'class': 'cbi-section-node' }, [
-					E('pre', {
-						'id': 'tw-log',
-						'style': 'margin:0;padding:8px;max-height:22em;overflow:auto;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;'
-					}, tail(logtxt, 200) || '(暂无日志)')
-				])
-			]),
-
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action',
@@ -501,19 +474,14 @@ return view.extend({
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action',
 					'click': ui.createHandlerFn(this, 'handleRestart')
-				}, '重启守护'),
-				' ',
-				E('button', {
-					'class': 'btn cbi-button cbi-button-reset',
-					'click': ui.createHandlerFn(this, 'handleClear')
-				}, '清空日志')
+				}, '重启守护')
 			])
 		]);
 
-		this.updateDom(st, running, logtxt);
+		this.updateDom(st, running);
 
-		// 状态文件 3 秒刷一次；日志和进程状态 10 秒刷一次
-		// （日志可能有上百 KB，每 3 秒读一次对路由器是无谓的 rpc 与流量开销）
+		// 状态文件 3 秒刷一次；进程状态 10 秒刷一次。
+		// 运行日志已独立成「运行日志」标签页，这里不再读日志文件。
 		poll.add(function() {
 			return L.resolveDefault(fs.read(STATUS), '{}').then(function(t) {
 				self.updateState(parse(t));
@@ -521,21 +489,19 @@ return view.extend({
 		}, 3);
 
 		poll.add(function() {
-			return Promise.all([
-				L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' }),
-				L.resolveDefault(fs.read(LOGF), '')
-			]).then(function(r) {
-				self.updateRuntime(!!(r[0] && r[0].code === 0), r[1] || '');
-			});
+			return L.resolveDefault(fs.exec(INIT, [ 'running' ]), { code: 1, stdout: '' })
+				.then(function(r) {
+					self.updateRuntime(!!(r && r.code === 0));
+				});
 		}, 10);
 
 		return body;
 	},
 
-	updateDom: function(st, running, logtxt) {
+	updateDom: function(st, running) {
 		this._running = running;
 		this.updateState(st);
-		this.updateRuntime(running, logtxt);
+		this.updateRuntime(running);
 	},
 
 	updateState: function(st) {
@@ -552,7 +518,7 @@ return view.extend({
 		setText('tw-msg', st.msg || '—');
 	},
 
-	updateRuntime: function(running, logtxt) {
+	updateRuntime: function(running) {
 		this._running = running;
 		this.paintBanner();
 
@@ -562,7 +528,6 @@ return view.extend({
 			? (idle ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
 			: '未运行');
 		setText('tw-next', fmtNext(this._raw && this._raw.next, running));
-		setText('tw-log', tail(logtxt, 200) || '(暂无日志)');
 	},
 
 	paintBanner: function() {

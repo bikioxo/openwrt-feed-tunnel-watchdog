@@ -9,7 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.18';                        // 本文件的版本（前端）
+var VER    = '1.1.19';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{

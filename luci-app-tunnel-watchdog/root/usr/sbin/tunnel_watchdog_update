@@ -244,7 +244,7 @@ cmd_apply() {
 	done
 
 	# 清掉旧版本的视图文件（文件名带版本号，不清会越积越多）
-	for f in "$DST_WWW"/settings_v*.js "$DST_WWW"/overview_v*.js; do
+	for f in "$DST_WWW"/settings_v*.js "$DST_WWW"/overview_v*.js "$DST_WWW"/log_v*.js; do
 		[ -f "$f" ] || continue
 		case " $names " in
 			*" $(basename "$f" .js) "*) ;;
