@@ -9,40 +9,22 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.20';
+var VER    = '1.1.21';
 
-// 状态条样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
-// 每个状态只给一个 RGB 三元组，底色/描边/圆点都是同一个颜色的不同透明度，
-// 文字色一律继承主题 —— 亮色主题和暗色主题下都不会出现「一块绿板砖」。
+// 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
+// 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
+// 每个状态只给一个 RGB 三元组，圆点与呼吸光圈都是同一个颜色的不同透明度。
 var CSS = [
-	// display:flex + width:fit-content：块级卡片，宽度贴着内容走；
-	// 用 inline-flex 的话会变成行内元素，行高会在卡片下方多出一截空白。
-	// 不能加 flex-wrap —— 文字一换行圆点会单独占一行浮在上面。
-	'.tw-status{--tw-rgb:100,116,139;display:flex;width:fit-content;align-items:flex-start;' +
-	'gap:.7em;max-width:100%;margin:.1em 0 1.5em;padding:.62em 1em .62em .82em;' +
-	'border-radius:8px;border:1px solid rgba(var(--tw-rgb),.13);' +
-	'border-left:3px solid rgba(var(--tw-rgb),.72);background:rgba(var(--tw-rgb),.08);' +
-	'font-size:14px;font-weight:600;line-height:1.5;letter-spacing:.01em;' +
-	'transition:background-color .3s ease,border-color .3s ease}',
-	'.tw-status.success{--tw-rgb:34,197,94}',
-	'.tw-status.warning{--tw-rgb:245,158,11}',
-	'.tw-status.error{--tw-rgb:239,68,68}',
-	'.tw-status.notice{--tw-rgb:100,116,139}',
-	// 短状态保持「胶囊」宽度（贴内容），长提示才撑到整行：
-	// 文字用 min-width:0 才能收缩换行；圆点 margin-top 对齐到首行中线，
-	// 折行时圆点仍贴第一行，不会飘到两行中间。
-	'.tw-status-text{min-width:0}',
-	'.tw-status-dot{flex:0 0 auto;width:7px;height:7px;margin-top:.5em;border-radius:50%;' +
-	'background:rgb(var(--tw-rgb));box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}',
-	'.tw-status-meta{flex:0 0 auto;align-self:flex-start;margin-top:.1em;padding-left:.7em;' +
-	'border-left:1px solid rgba(var(--tw-rgb),.22);font-size:12px;font-weight:400;' +
-	'opacity:.62;white-space:nowrap}',
-	'.tw-status-meta:empty{display:none}',
-	'.tw-status.busy .tw-status-dot{animation:tw-breathe 1.8s ease-in-out infinite}',
+	'.tw-dot{--tw-rgb:100,116,139;display:inline-block;width:7px;height:7px;margin-right:.55em;' +
+	'vertical-align:1px;border-radius:50%;background:rgb(var(--tw-rgb));' +
+	'box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}',
+	'.tw-dot.success{--tw-rgb:34,197,94}',
+	'.tw-dot.warning{--tw-rgb:245,158,11}',
+	'.tw-dot.error{--tw-rgb:239,68,68}',
+	'.tw-dot.notice{--tw-rgb:100,116,139}',
+	'.tw-dot.busy{animation:tw-breathe 1.8s ease-in-out infinite}',
 	'@keyframes tw-breathe{0%,100%{box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}' +
-	'50%{box-shadow:0 0 0 7px rgba(var(--tw-rgb),0)}}',
-	// 手机上留位置给状态文字：时间在下面的表里也有，不必挤在这里
-	'@media (max-width:640px){.tw-status-meta{display:none}}'
+	'50%{box-shadow:0 0 0 7px rgba(var(--tw-rgb),0)}}'
 ].join('\n');
 
 var STATE = {
@@ -142,8 +124,8 @@ function versionNode() {
 	return node;
 }
 
-// 顶部提示条。渲染阶段和轮询刷新共用一份判断，避免两处逻辑走偏。
-function bannerInfo(st, running, enabled) {
+// 「链路状态」该显示什么。渲染阶段和轮询刷新共用一份判断，避免两处逻辑走偏。
+function stateInfo(st, running, enabled) {
 	var info = STATE[st.state] || [ '等待首次检测', 'notice' ];
 
 	if (!running)
@@ -169,18 +151,6 @@ function bannerInfo(st, running, enabled) {
 // 稳定状态一直闪会变成新的干扰。
 function isBusy(st) {
 	return !!(st && (st.state === 'checking' || st.state === 'fixing'));
-}
-
-// 状态条右侧的小字：最近一次检测时间，没数据就不占位。
-function metaText(ts) {
-	var t = parseInt(ts, 10);
-
-	if (!t || isNaN(t))
-		return '';
-
-	var s = fmtTime(t);
-
-	return s === '—' ? '' : '最近检测 ' + s;
 }
 
 // ---------- 插件更新：过程写在页面上 ----------
@@ -469,18 +439,19 @@ return view.extend({
 			]);
 		}
 
-		var bi = bannerInfo(st, running, this._enabled);
-		var banner = E('div', {
-			'class': 'tw-status ' + bi.cls + (isBusy(st) ? ' busy' : ''),
-			'id': 'tw-banner'
-		}, [
-			E('span', { 'class': 'tw-status-dot' }),
-			E('span', { 'class': 'tw-status-text' }, bi.txt),
-			E('span', { 'class': 'tw-status-meta' },
-				metaText(st.check_ts != null ? st.check_ts : st.ts))
+		// 「链路状态」是表的第一行：小圆点 + 状态文字，不再用整条横幅。
+		// 渲染阶段 DOM 还没挂载，初始值必须直接写进单元格。
+		var bi = stateInfo(st, running, this._enabled);
+		var stateCell = E('td', { 'class': 'td', 'id': 'tw-state' }, [
+			E('span', { 'class': 'tw-dot ' + bi.cls + (running && isBusy(st) ? ' busy' : '') }),
+			E('span', { 'class': 'tw-state-text' }, bi.txt)
 		]);
 
 		var statusTable = E('table', { 'class': 'table' }, [
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, '链路状态'),
+				stateCell
+			]),
 			row('守护进程', 'tw-run', running
 				? (st.state === 'idle' ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
 				: '未运行'),
@@ -503,8 +474,6 @@ return view.extend({
 			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
 			E('div', { 'class': 'cbi-map-descr' },
 				'按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。'),
-
-			banner,
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '实时状态'),
@@ -567,7 +536,7 @@ return view.extend({
 
 		this._state = info;
 		this._raw = st;
-		this.paintBanner();
+		this.paintState();
 
 		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
@@ -578,7 +547,7 @@ return view.extend({
 
 	updateRuntime: function(running) {
 		this._running = running;
-		this.paintBanner();
+		this.paintState();
 
 		var idle = !!(this._state && this._state[0] === '空闲待机');
 
@@ -588,23 +557,23 @@ return view.extend({
 		setText('tw-next', fmtNext(this._raw && this._raw.next, running));
 	},
 
-	paintBanner: function() {
-		var b = document.getElementById('tw-banner');
+	paintState: function() {
+		var td = document.getElementById('tw-state');
 
-		if (!b)
+		if (!td)
 			return;
 
 		var raw = this._raw || {};
-		var bi = bannerInfo(raw, this._running === true, this._enabled);
-		var txt = b.querySelector('.tw-status-text');
-		var meta = b.querySelector('.tw-status-meta');
+		var bi = stateInfo(raw, this._running === true, this._enabled);
+		var dot = td.querySelector('.tw-dot');
+		var txt = td.querySelector('.tw-state-text');
 
-		b.className = 'tw-status ' + bi.cls + (isBusy(raw) ? ' busy' : '');
+		// 只换圆点的类名和文字内容，不动单元格本身 ——
+		// textContent 写在 td 上会把圆点一起清掉。
+		if (dot)
+			dot.className = 'tw-dot ' + bi.cls + (this._running === true && isBusy(raw) ? ' busy' : '');
 
 		if (txt)
 			txt.textContent = bi.txt;
-
-		if (meta)
-			meta.textContent = metaText(raw.check_ts != null ? raw.check_ts : raw.ts);
 	}
 });
