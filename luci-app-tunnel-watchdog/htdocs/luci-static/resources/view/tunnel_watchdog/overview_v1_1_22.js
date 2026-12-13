@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.21';
+var VER    = '1.1.22';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -36,6 +36,8 @@ var STATE = {
 	unreachable: [ '对端不可达', 'warning' ],
 	no_tool:     [ '缺少 iperf3', 'error' ],
 	failed:      [ '修复失败（已熔断）', 'error' ],
+	// 1.1.22：免重启窗口内查到劣化，只记录不动服务
+	quiet:       [ '夜间劣化·未重启', 'warning' ],
 	idle:        [ '空闲待机', 'notice' ],
 	stopped:     [ '已停止', 'notice' ]
 };
@@ -101,6 +103,55 @@ function numOrDash(v, unit, dashAt) {
 	if (dashAt != null && f >= dashAt)
 		return '超时';
 	return f.toFixed(f % 1 === 0 ? 0 : (f < 10 ? 2 : 1)) + (unit || '');
+}
+
+// 隧道丢包率：判断「链路真的坏」还是「只是拥塞」的关键数字
+function fmtLoss(v) {
+	if (v == null || v === '' || v === '-')
+		return '—';
+	var f = parseFloat(v);
+
+	return isNaN(f) ? '—' : f + ' %';
+}
+
+// 连续劣化采样次数 / 需要几次才动手
+function fmtBad(bad, engage) {
+	var b = parseInt(bad, 10);
+	var e = parseInt(engage, 10);
+
+	if (isNaN(b) || b < 0)
+		b = 0;
+	if (isNaN(e) || e <= 0)
+		e = 2;
+
+	return b + ' / ' + e + ' 次（连续 ' + e + ' 次才重启）';
+}
+
+// 免重启窗口：off/空 = 关闭；命中时后端会带上 quiet=1
+function fmtQuiet(qs, qe, quiet) {
+	if (!qs || qs === 'off' || !qe || qe === 'off')
+		return '已关闭';
+
+	return qs + ' ~ ' + qe + (quiet === '1' ? '（当前生效，只记录不重启）' : '');
+}
+
+// 熔断冷却倒计时：fail_ts + cooldown，过期就显示「—」
+function fmtCool(failTs, cooldown) {
+	var f = parseInt(failTs, 10);
+	var c = parseInt(cooldown, 10);
+
+	if (!f || isNaN(f) || isNaN(c) || c <= 0)
+		return '—';
+
+	var left = (f + c) - Math.floor(Date.now() / 1000);
+
+	if (left <= 0)
+		return '已结束';
+
+	if (left < 60)
+		return '剩余 ' + left + ' 秒';
+
+	return '剩余 ' + Math.floor(left / 60) + ' 分 ' + (left % 60) + ' 秒';
 }
 
 // 先用本文件的版本渲染，再读后端脚本顶部的 VERSION=（纯文本读取，不执行）。
@@ -429,6 +480,15 @@ return view.extend({
 		var rtt  = uci.get('tunnel_watchdog', 'settings', 'rtt_max') || '200';
 		var itv  = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
 		var en   = uci.get('tunnel_watchdog', 'settings', 'enabled');
+		var eng  = uci.get('tunnel_watchdog', 'settings', 'engage') || '2';
+		var qs   = uci.get('tunnel_watchdog', 'settings', 'quiet_start') || '21:00';
+		var qe   = uci.get('tunnel_watchdog', 'settings', 'quiet_end') || '23:30';
+		var cool = uci.get('tunnel_watchdog', 'settings', 'cooldown') || '300';
+
+		this._eng = eng;
+		this._cool = cool;
+		this._qs = qs;
+		this._qe = qe;
 
 		this._enabled = (en == null || en === '') ? true : (en === '1');
 
@@ -457,16 +517,27 @@ return view.extend({
 				: '未运行'),
 			row('当前速率', 'tw-speed', numOrDash(st.speed, ' Mbps')),
 			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
+			// 1.1.22：丢包率是分清「线路拥塞」和「本端服务坏了」的关键
+			row('隧道丢包', 'tw-loss', fmtLoss(st.loss)),
+			row('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
 			row('最近检测时间', 'tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
 			row('下次检测', 'tw-next', fmtNext(st.next, running)),
+			row('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
+			row('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool)),
 			row('判定说明', 'tw-msg', st.msg || '—')
 		]);
+
+		var omit = uci.get('tunnel_watchdog', 'settings', 'omit') || '3';
+		var strm = uci.get('tunnel_watchdog', 'settings', 'streams') || '4';
+		var durt = uci.get('tunnel_watchdog', 'settings', 'duration') || '8';
 
 		var cfgTable = E('table', { 'class': 'table' }, [
 			row('对端测速地址', 'tw-peer', peer),
 			row('延迟探测目标', 'tw-ping', ping),
 			row('判定阈值', 'tw-th',
-				'速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'.format(thr, rtt, itv))
+				'速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'.format(thr, rtt, itv)),
+			row('测速方式', 'tw-mode',
+				'%s 秒 / 跳过前 %s 秒 / %s 条并发流'.format(durt, omit, strm))
 		]);
 
 		var body = E('div', { 'class': 'cbi-map' }, [
@@ -540,6 +611,10 @@ return view.extend({
 
 		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
+		setText('tw-loss', fmtLoss(st.loss));
+		setText('tw-bad', fmtBad(st.bad, this._eng));
+		setText('tw-quiet', fmtQuiet(this._qs, this._qe, st.quiet));
+		setText('tw-cool', fmtCool(st.fail_ts, this._cool));
 		setText('tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts));
 		setText('tw-next', fmtNext(st.next, this._running === true));
 		setText('tw-msg', st.msg || '—');

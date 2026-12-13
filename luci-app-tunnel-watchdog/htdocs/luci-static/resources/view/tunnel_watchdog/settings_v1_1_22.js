@@ -9,7 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.21';                        // 本文件的版本（前端）
+var VER    = '1.1.22';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -37,8 +37,16 @@ var FIELDS = [
 		desc: ''
 	},
 	{
-		key: 'duration', title: '单次测速时长（秒）', type: 'int', def: '3', min: 1, max: 60,
-		desc: '越长越准，越短越省流量。'
+		key: 'duration', title: '单次测速时长（秒）', type: 'int', def: '8', min: 1, max: 60,
+		desc: 'TCP 隧道里前几秒基本在慢启动，3 秒测出来的数字没有代表性（0~2 Mbps 很常见）。建议 8 秒。'
+	},
+	{
+		key: 'omit', title: '跳过前 N 秒', type: 'int', def: '3', min: 0, max: 60,
+		desc: 'iperf3 -O：开头这段不统计，跳过慢启动。必须比测速时长至少短 3 秒。'
+	},
+	{
+		key: 'streams', title: '并发流数', type: 'int', def: '4', min: 1, max: 16,
+		desc: 'iperf3 -P：单流在隧道里一丢包就整体塌陷，多条流能显著减轻这个现象。'
 	},
 	{
 		key: 'threshold', title: '最低速率阈值（Mbps）', type: 'num', def: '15', min: 0, max: 100000,
@@ -57,12 +65,24 @@ var FIELDS = [
 		desc: '重启隧道服务后等待其重新建链，再复测。'
 	},
 	{
+		key: 'engage', title: '连续劣化采样次数', type: 'int', def: '2', min: 1, max: 5,
+		desc: '坏样本 10 秒后自动复测，连续这么多次才认定劣化并重启。单次抖动就重启，代价是每次断流一分钟。'
+	},
+	{
 		key: 'max_attempts', title: '单轮最多重启次数', type: 'int', def: '4', min: 1, max: 20,
 		desc: '连续重启该次数仍无法恢复则熔断，等下一轮再试。'
 	},
 	{
 		key: 'cooldown', title: '熔断冷却时间（秒）', type: 'int', def: '300', min: 0, max: 86400,
 		desc: '熔断后至少间隔这么久才再次尝试修复，防止无限重启。填 0 表示不冷却。'
+	},
+	{
+		key: 'quiet_start', title: '免重启窗口 · 开始', type: 'time', def: '21:00', model: 'off',
+		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。填 off 表示关闭该功能。'
+	},
+	{
+		key: 'quiet_end', title: '免重启窗口 · 结束', type: 'time', def: '23:30', model: 'off',
+		desc: '可跨零点，例如 22:00 → 02:00。填 off 表示关闭该功能。'
 	},
 	{
 		key: 'restart_dead_svc', title: '本端服务停止时自动拉起', type: 'bool', def: '1',
@@ -189,6 +209,13 @@ return view.extend({
 			if (f.type === 'ip') {
 				if (!IPV4.test(s))
 					return '「%s」不是合法的 IPv4 地址'.format(f.title);
+				continue;
+			}
+
+			if (f.type === 'time') {
+				// 允许填 off 关闭窗口，其余必须是 HH:MM（24 小时制）
+				if (s !== 'off' && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(s))
+					return '「%s」应为 HH:MM（如 21:00），或填 off 关闭'.format(f.title);
 				continue;
 			}
 
@@ -332,7 +359,8 @@ return view.extend({
 				'id': id,
 				'type': 'text',
 				'class': 'cbi-input-text',
-				'style': (f.type === 'ip' || f.type === 'text') ? 'width:16em' : 'width:8em'
+				'style': (f.type === 'ip' || f.type === 'text') ? 'width:16em'
+					: (f.type === 'time' ? 'width:6em' : 'width:8em')
 			};
 
 			if (f.type === 'int' || f.type === 'num')
@@ -409,8 +437,9 @@ return view.extend({
 			}, '守护当前处于停用状态。勾选下方「启用守护」并保存，才会开始周期检测。'),
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
-			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration' ]),
-			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
+			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration', 'omit', 'streams' ]),
+			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'engage', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
+			this.renderSection('免重启窗口（晚高峰）', [ 'quiet_start', 'quiet_end' ]),
 			this.renderSection('日志', [ 'log_max_kb' ]),
 
 
@@ -418,11 +447,12 @@ return view.extend({
 				el('h3', {}, '判定逻辑'),
 				el('div', { 'class': 'cbi-section-node' }, [
 					el('ul', { 'style': 'margin:0;padding-left:1.4em;line-height:1.8' }, [
-						el('li', {}, '每轮测速一次；低于阈值才复测取较优值（正常时省一半流量），再测一次 RTT。'),
-						el('li', {}, '速率或 RTT 任一越界即判定劣化。'),
+						el('li', {}, '测速：跳过前 N 秒 + 多流；低于阈值才复测取较优值（正常时省一半流量），再测 RTT 与丢包。'),
+						el('li', {}, '坏样本 10 秒后自动复测，连续「连续劣化采样次数」次仍不达标才认定劣化。'),
+						el('li', {}, '连不上对端（iperf3 报连接失败 / 超时）判为「对端不可达」，只记录，不重启 —— 本端服务若已停止才拉起它。'),
+						el('li', {}, '免重启窗口内即使劣化也只记录，不动服务；窗口结束后恢复正常策略。'),
 						el('li', {}, '劣化后重启隧道服务并在等待时间结束后复测，最多连续重启设定次数。'),
-						el('li', {}, '全部失败则本轮熔断，下一轮检测周期再试，不会无限重启。'),
-						el('li', {}, '对端不可达时先查本端服务：已停止则重启它，本端正常才跳过本轮。')
+						el('li', {}, '全部失败则本轮熔断，冷却时间过后再试，不会无限重启。')
 					])
 				])
 			]),

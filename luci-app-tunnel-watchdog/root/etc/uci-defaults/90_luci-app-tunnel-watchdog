@@ -8,6 +8,17 @@
 
 [ -f /etc/config/tunnel_watchdog ] || exit 0
 
+# 1.1.22：老配置里没有 omit/streams，duration 常年是 3 秒 —— 正好落在慢启动区间，
+# 测出来的数字没有代表性（隧道里 0~2 Mbps 很常见）。只在「omit 尚未配置」时迁移一次。
+cur_omit=$(uci -q get tunnel_watchdog.settings.omit)
+cur_dur=$(uci -q get tunnel_watchdog.settings.duration)
+if [ -z "$cur_omit" ] && { [ -z "$cur_dur" ] || [ "$cur_dur" = "3" ]; }; then
+	uci -q set tunnel_watchdog.settings.duration='8'
+	uci -q set tunnel_watchdog.settings.omit='3'
+	uci -q commit tunnel_watchdog
+	logger -t tunnel-watchdog "测速参数已迁移为 8 秒并跳过前 3 秒（旧的 3 秒测速测不准）"
+fi
+
 cur=$(uci -q get tunnel_watchdog.settings.easytier_init)
 found=''
 
