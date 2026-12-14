@@ -56,6 +56,27 @@ has_tool() {
 		|| command -v curl >/dev/null 2>&1
 }
 
+# ---------- 包管理器提示 ----------
+# OpenWrt 25.12 起包管理器从 opkg 换成 apk，24.10 及更早仍是 opkg。
+# 提示文案按本机实际有的那个生成，免得在 25.12 上照抄 opkg 得到 not found。
+pkg_mgr() {
+	if command -v apk >/dev/null 2>&1; then
+		echo apk
+	elif command -v opkg >/dev/null 2>&1; then
+		echo opkg
+	else
+		echo none
+	fi
+}
+
+hint_pkg() {
+	case "$(pkg_mgr)" in
+		apk)  echo "apk add $1" ;;
+		opkg) echo "opkg install $1" ;;
+		*)    echo "安装软件包 $1" ;;
+	esac
+}
+
 # ---------- 下载：按镜像顺序试，成功即止 ----------
 fetch() {
 	local rel="$1" out="$2" base
@@ -127,7 +148,7 @@ cmd_check() {
 	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
 
 	if ! has_tool; then
-		echo '{"ok":0,"local":"'"$cur"'","error":"本机没有 wget / uclient-fetch / curl"}'
+		echo '{"ok":0,"local":"'"$cur"'","error":"缺少下载工具，可执行：'"$(hint_pkg uclient-fetch)"'"}'
 		return 0
 	fi
 
@@ -187,12 +208,12 @@ cmd_apply() {
 	cur=$(local_version)
 	[ -n "$cur" ] || die "读不到本机版本（$MAIN 里没有 VERSION=）"
 
-	has_tool || die "本机没有 wget / uclient-fetch / curl，无法下载"
+	has_tool || die "缺少下载工具，可执行：$(hint_pkg uclient-fetch)"
 
 	mkdir -p "$TMP/js" || die "无法创建临时目录 $TMP"
 
 	rv=$(remote_version)
-	[ -n "$rv" ] || die "无法访问 GitHub（所有镜像均失败；若路由器缺证书请 opkg install ca-bundle）"
+	[ -n "$rv" ] || die "无法访问 GitHub（所有镜像均失败；若缺证书可执行：$(hint_pkg ca-bundle)）"
 
 	echo "远端 $rv / 本机 $cur"
 

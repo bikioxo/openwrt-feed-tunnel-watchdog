@@ -8,7 +8,7 @@
 
 # 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
 # 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
-VERSION=1.1.23
+VERSION=1.1.24
 
 CONF=tunnel_watchdog
 SEC=settings
@@ -272,6 +272,19 @@ measure_rev() {
 	local r
 	r=$(iperf_rate -R)
 	case "${r%% *}" in -1|-2|-3) printf '%s' '-' ;; *) printf '%s' "${r%% *}" ;; esac
+}
+
+# ---------- 包管理器提示 ----------
+# 25.12 起 OpenWrt 用 apk，24.10 及更早是 opkg。iperf3 缺失时的日志里
+# 直接给出本机可用的安装命令，省得用户猜。
+pkg_hint() {
+	if command -v apk >/dev/null 2>&1; then
+		printf 'apk add %s' "$1"
+	elif command -v opkg >/dev/null 2>&1; then
+		printf 'opkg install %s' "$1"
+	else
+		printf '安装软件包 %s' "$1"
+	fi
 }
 
 # ---------- 测延迟 ----------
@@ -627,7 +640,7 @@ run_check() {
 
 		case "$S_KIND" in
 			no_tool)
-				log "未安装 iperf3，无法测速"
+				log "未安装 iperf3，无法测速（可执行：$(pkg_hint iperf3)）"
 				G_BAD=0; G_LOSS='-'
 				set_status no_tool "-" "$S_RTT" "未安装 iperf3"
 				unlock
@@ -739,7 +752,7 @@ run_check() {
 		sample_once
 		if [ "$S_KIND" = "no_tool" ]; then
 			# 本机没有 iperf3。这是环境问题，重启隧道再多次也没用。
-			log "重启后测速不可用（未安装 iperf3），停止修复"
+			log "重启后测速不可用（未安装 iperf3），停止修复（可执行：$(pkg_hint iperf3)）"
 			G_LOSS='-'
 			set_status no_tool "-" "$S_RTT" "未安装 iperf3"
 			unlock

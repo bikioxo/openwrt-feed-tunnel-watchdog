@@ -61,19 +61,26 @@ make -j$(nproc) V=s
 
 出来的镜像（`bin/targets/x86/64/`）里就自带插件、默认开机自启，刷完不用再装任何东西。
 
-### 方式 B：先只编 ipk，在现有固件上验证
+### 方式 B：只编包，在现有固件上验证
 
 ```bash
 make package/luci-app-tunnel-watchdog/compile V=s
-ls bin/packages/*/luci/luci-app-tunnel-watchdog_*.ipk
+ls bin/packages/*/luci/luci-app-tunnel-watchdog_*   # 24.10 出 .ipk，25.12 出 .apk
 ```
 
-拷到路由器安装：
+拷到路由器安装（**包必须用同版本 SDK 编**，ipk 装不进 apk 系统）：
 
 ```bash
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.23-1_all.ipk
+# OpenWrt 24.10 及更早
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.24-1_all.ipk
+
+# OpenWrt 25.12 起（apk）—— 自签包必须带 --allow-untrusted
+apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.24-r1.apk
+
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
+
+> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.24-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
 
 ### 方式 C：不想动源码树，用 feeds 挂外部目录
 
@@ -88,6 +95,19 @@ src-link mypkgs /home/user/mypkgs
 ./scripts/feeds install -a -p mypkgs
 make menuconfig     # 同样在 LuCI → Applications 里勾 *
 ```
+
+### 方式 D：OpenWrt 25.12 起（apk）的四个不同点
+
+25.12 把包管理器从 opkg 换成了 apk。**本包代码不用改**——纯 shell + LuCI JS 视图 + procd + rpcd ACL，这些都是 25.12 仍在用的机制（详见 1.1.24 变更记录），变的只是「怎么装」：
+
+| 事项 | 25.12 的行为 | 你要做的 |
+|---|---|---|
+| 包格式 | 只认 `.apk`，`.ipk` 装不上 | 用 **25.12 SDK** 编：`make package/luci-app-tunnel-watchdog/compile V=s`，产物在 `bin/packages/*/luci/*.apk` |
+| 安装命令 | `apk add --allow-untrusted <文件>` | 自签包不带 `--allow-untrusted` 会报 `UNTRUSTED signature`；装完 `apk info -L luci-app-tunnel-watchdog` 可核对文件 |
+| 内置「立即更新」 | 仍然能用（它按文件覆盖，不经过包管理器） | 但它**不会改 apk 的安装记录**：`apk info` 里还是上次装的版本号，下次 `apk upgrade` 可能盖回旧版。想彻底对齐，就用新版 `.apk` 重装一次 |
+| sysupgrade 升级 | 只保留配置，不保留第三方包 | 24.10 → 25.12 升完插件会消失（`/etc/config/tunnel_watchdog` 会保留）。两条路：用 25.12 自带的 attended sysupgrade（LuCI 里「Attended Sysupgrade」或 `owut upgrade`）把包重建进镜像；或升完重新 `apk add` |
+
+依赖包名没变：`luci-base`、`iperf3` 在 25.12 里同名且都在官方 feed（`iperf3-3.22-r1.apk`），`DEPENDS:=+luci-base +iperf3` 不用动。
 
 ### 三个坑提前说
 
@@ -131,7 +151,7 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 ## 四、用之前必须确认的三件事
 
 1. **对端要跑 iperf3 服务端**：`iperf3 -s -p 5201`（或 `-D` 后台常驻）。
-2. **本机要有 iperf3**：编译时已作为依赖自动带上；如果是手动装 ipk，记得 `opkg install iperf3`。
+2. **本机要有 iperf3**：编译时已作为依赖自动带上；手动装包时记得一并装（24.10 `opkg install iperf3`、25.12 `apk add iperf3`）。
 3. **`ping_ip` 要真的能回 ICMP**。如果对端禁 ping，RTT 恒为超时会被判劣化而反复重启——把「参与 RTT 判定」关掉即可（只看速率）。
 
 ---
@@ -387,6 +407,18 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 调时长 | 点「立即更新」后的等待上限从 3 分钟改为 **1 分钟**（等满仍未拿到结论也会自动刷新一次），失败时仍会解锁按钮并给出原因。 |
 | 自检 | Node 桩：概览页区块顺序 实时状态 → 当前参数 → 插件更新（无日志区块、无清空按钮）；「操作」单元格无 flex、按钮在行内元素里；等待上限实跑为 60 秒且到点自动刷新；日志页渲染、清空（exec `clearlog`）与占位文案正常，且不弹顶部通知。 |
 
+## 六之二十六、1.1.24 变更记录（OpenWrt 25.12 / apk 适配）
+
+| 类型 | 内容 |
+|---|---|
+| 结论 | 25.12 上**代码可以直接跑**。视图只 `require view / fs / poll / ui / uci`，而 25.12 已把 `view`、`poll`、`dom`、`session`、`request`、`baseclass` 内联进 `luci.js` 的 `const classes = {...}`，`require` 直接命中、不再单独发请求（所以 25.12 的 `htdocs/luci-static/resources/` 里反而看不到 `view.js`/`poll.js`）。菜单 `menu.d`、`rpcd` ACL、`fs.exec`、procd、`ubus call service list` 也全部沿用。 |
+| 版本号 | 1.1.23 → 1.1.24（Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四个 path，四处对齐）。 |
+| 提示文案 | 「缺下载工具」「缺根证书」「未装 iperf3」不再写死 `opkg`：新增 `pkg_mgr` / `hint_pkg`（更新工具）与 `pkg_hint`（后端），按本机有 `apk` 还是 `opkg` 自动给出 `apk add x` / `opkg install x`；两者都没有时退化成「安装软件包 x」。 |
+| 文档 | README 增加「方式 D：OpenWrt 25.12 起（apk）的四个不同点」：apk 包名与 `--allow-untrusted`、内置更新与 apk 记录不一致、sysupgrade 会丢第三方包、attended sysupgrade / `owut`；方式 B 的命令按 24.10 / 25.12 分开写。 |
+| 打包 | Makefile **不需要改**：`PKGARCH:=all` 在 apk 下由 `package-pack.mk` 转成 `arch:noarch`；`Package/.../conffiles` 会转成 apk 的 `/lib/apk/packages/<pkg>.conffiles`（等价保护）；`postinst` 里的 `IPKG_INSTROOT` 在 apk 下仍会导出。 |
+| 依赖 | `luci-base`、`iperf3` 在 25.12 同名同源（`iperf3-3.22-r1.apk`），`DEPENDS:=+luci-base +iperf3` 不动。 |
+| 自检 | 三个脚本 `sh -n` 通过、三个视图 `node --check` 通过；用假 `PATH` 造出「只有 apk」「只有 opkg」「都没有」三种环境，`pkg_hint` / `hint_pkg` 分别输出 `apk add iperf3`、`opkg install iperf3`、「安装软件包 iperf3」；并对照 25.12 分支源码核对了 `luci.js` 内置类、`package-pack.mk` 的 arch / conffiles 处理与 `iperf3` 包是否存在。 |
+
 ## 六之二十五、1.1.23 变更记录（反向测速、重传统计、恢复迟滞、重启抑制）
 
 依据 2026-12-13 整夜实测：丢包全程 0%、RTT 只多 18ms、速率 1.6~10.7 Mbps 大幅波动、6 次重启全无效、23:30 后自己回到 49 Mbps。
@@ -448,11 +480,11 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 菜单里没有「隧道守护」 | `ls /usr/share/luci/menu.d/` 确认 json 在；`/etc/init.d/rpcd restart`；强制刷新浏览器 |
 | 页面打开报 Permission denied | ACL 未加载，`/etc/init.d/rpcd restart`；确认 `/usr/share/rpcd/acl.d/luci-app-tunnel-watchdog.json` 存在 |
 | 保存提示 Permission denied | ACL 里没有 `/etc/config/tunnel_watchdog` 的 write 权限（1.1.7 起才有）。用新版 acl.d 覆盖后 `/etc/init.d/rpcd restart` |
-| 检查更新报「无法访问 GitHub」 | 路由器出网被拦或缺少根证书。`opkg install ca-bundle` 后重试；仍不行就在电脑上下载仓库，手工覆盖 `/usr/sbin/tunnel_watchdog_update` 与视图 JS |
+| 检查更新报「无法访问 GitHub」 | 路由器出网被拦或缺少根证书。`apk add ca-bundle`（24.10 及更早为 `opkg install ca-bundle`）后重试；仍不行就在电脑上下载仓库，手工覆盖 `/usr/sbin/tunnel_watchdog_update` 与视图 JS |
 | 更新后界面还是旧版 | 关掉再打开一次页面；仍旧则 `grep \"path\" /usr/share/luci/menu.d/luci-app-tunnel-watchdog.json` 看是否已指向新文件名 |
 | 保存成功但参数没变 | `tail -3 /tmp/tunnel_watchdog.log` 看有没有「检测到配置变更」；没有就是 `/tmp/tunnel_watchdog.req` 写不进去 |
 | 状态页一直「未运行」 | `uci get tunnel_watchdog.settings.enabled`；`logread -e tunnel-watchdog` |
 | 勾了「启用守护」却一直「空闲待机」 | 1.1.13 及更早的已知缺陷（保存后的第一轮会被吞掉，最长等满一个周期）。升级到 1.1.14 即可；临时办法：点一次「重启守护」，或 `uci set tunnel_watchdog.settings.enabled=1; uci commit tunnel_watchdog; /etc/init.d/tunnel-watchdog restart` |
-| 日志里「未安装 iperf3」 | `opkg install iperf3` |
+| 日志里「未安装 iperf3」 | `apk add iperf3`（24.10 及更早为 `opkg install iperf3`）；日志里的提示会按本机包管理器给出对应命令 |
 | 日志里「对端不可达」 | 对端 iperf3 服务端没起，或 `peer_ip`/`port` 不对，或 EasyTier 隧道没通 |
 | 反复重启 | 看 `threshold` 是否设太高、`ping_ip` 是否不回 ICMP |
