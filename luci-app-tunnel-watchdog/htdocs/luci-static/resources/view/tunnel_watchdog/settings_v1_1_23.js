@@ -9,7 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.22';                        // 本文件的版本（前端）
+var VER    = '1.1.23';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -73,12 +73,28 @@ var FIELDS = [
 		desc: '连续重启该次数仍无法恢复则熔断，等下一轮再试。'
 	},
 	{
+		key: 'recover_pct', title: '恢复线（阈值百分比）', type: 'int', def: '130', min: 100, max: 300,
+		desc: '重启后要回到「阈值 × 这个百分比」才算真恢复，且不低于正常基线的一半。只在阈值线上来回（15.20 对阈值 15）会误判成功，半小时后必然又劣化。'
+	},
+	{
 		key: 'cooldown', title: '熔断冷却时间（秒）', type: 'int', def: '300', min: 0, max: 86400,
 		desc: '熔断后至少间隔这么久才再次尝试修复，防止无限重启。填 0 表示不冷却。'
 	},
 	{
-		key: 'quiet_start', title: '免重启窗口 · 开始', type: 'time', def: '21:00', model: 'off',
-		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。填 off 表示关闭该功能。'
+		key: 'rev_check', title: '劣化时反向测速', type: 'bool', def: '1',
+		desc: '劣化后额外测一次反方向（本端下载），日志里给出「上行 x / 下行 y」。上行慢下行快＝卡在本端上行；两边都慢＝整条路径。每次多花一个测速周期。'
+	},
+	{
+		key: 'suppress_after', title: '重启抑制 · 连续无效轮数', type: 'int', def: '2', min: 0, max: 5,
+		desc: '连续这么多轮「重启打满也没提升」就暂停重启。夜间外部拥塞重启无用，只会白断流。填 0 关闭。'
+	},
+	{
+		key: 'suppress_minutes', title: '重启抑制 · 暂停时长（分钟）', type: 'int', def: '120', min: 0, max: 1440,
+		desc: '抑制期间照常测速、照常记录，只是不动服务。填 0 关闭。'
+	},
+	{
+		key: 'quiet_start', title: '免重启窗口 · 开始', type: 'time', def: '19:30', model: 'off',
+		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。默认 19:30 起：实测 18:45 就开始抖。填 off 表示关闭该功能。'
 	},
 	{
 		key: 'quiet_end', title: '免重启窗口 · 结束', type: 'time', def: '23:30', model: 'off',
@@ -438,8 +454,8 @@ return view.extend({
 
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration', 'omit', 'streams' ]),
-			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'engage', 'settle', 'max_attempts', 'cooldown', 'restart_dead_svc', 'easytier_init' ]),
-			this.renderSection('免重启窗口（晚高峰）', [ 'quiet_start', 'quiet_end' ]),
+			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'engage', 'settle', 'recover_pct', 'max_attempts', 'cooldown', 'rev_check', 'restart_dead_svc', 'easytier_init' ]),
+			this.renderSection('夜间保护（窗口 / 抑制）', [ 'quiet_start', 'quiet_end', 'suppress_after', 'suppress_minutes' ]),
 			this.renderSection('日志', [ 'log_max_kb' ]),
 
 
@@ -452,7 +468,9 @@ return view.extend({
 						el('li', {}, '连不上对端（iperf3 报连接失败 / 超时）判为「对端不可达」，只记录，不重启 —— 本端服务若已停止才拉起它。'),
 						el('li', {}, '免重启窗口内即使劣化也只记录，不动服务；窗口结束后恢复正常策略。'),
 						el('li', {}, '劣化后重启隧道服务并在等待时间结束后复测，最多连续重启设定次数。'),
-						el('li', {}, '全部失败则本轮熔断，冷却时间过后再试，不会无限重启。')
+						el('li', {}, '复测要回到「恢复线」（阈值 × 百分比，且不低于基线一半）才算真恢复；只压线的算弱恢复，立即停止重启。'),
+						el('li', {}, '全部失败则本轮熔断，冷却时间过后再试，不会无限重启。'),
+						el('li', {}, '连续多轮重启都无提升则进入重启抑制：照常测速记录，暂停重启一段时间。')
 					])
 				])
 			]),

@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.22';
+var VER    = '1.1.23';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -38,6 +38,8 @@ var STATE = {
 	failed:      [ '修复失败（已熔断）', 'error' ],
 	// 1.1.22：免重启窗口内查到劣化，只记录不动服务
 	quiet:       [ '夜间劣化·未重启', 'warning' ],
+	// 1.1.23：重启后过了阈值但没回到恢复线 —— 如实标「弱」，不假装恢复
+	marginal:    [ '弱恢复·仍低于基线', 'warning' ],
 	idle:        [ '空闲待机', 'notice' ],
 	stopped:     [ '已停止', 'notice' ]
 };
@@ -133,6 +135,45 @@ function fmtQuiet(qs, qe, quiet) {
 		return '已关闭';
 
 	return qs + ' ~ ' + qe + (quiet === '1' ? '（当前生效，只记录不重启）' : '');
+}
+
+// TCP 重传段数：iperf3 不给就显示「—」。数目大 = 真在丢包；
+// 速率低但几乎不重传 = 被限速/对端发不出来，两种情况处置完全不同。
+function fmtRetr(v) {
+	if (v == null || v === '' || v === '-')
+		return '—';
+
+	var n = parseInt(v, 10);
+
+	if (isNaN(n))
+		return '—';
+
+	return n + ' 段';
+}
+
+// 正常基线：最近 8 次正常采样的中位数，0 表示还没攒够样本
+function fmtBase(v) {
+	var f = parseFloat(v);
+
+	if (v == null || v === '' || v === '-' || isNaN(f) || f <= 0)
+		return '—';
+
+	return numOrDash(v, ' Mbps');
+}
+
+// 重启抑制倒计时：连续多轮重启都没提升，先停手一段时间
+function fmtMute(end, on) {
+	var t = parseInt(end, 10);
+
+	if (!on || !t || isNaN(t))
+		return '—';
+
+	var left = t - Math.floor(Date.now() / 1000);
+
+	if (left <= 0)
+		return '已到期';
+
+	return '剩余约 ' + Math.ceil(left / 60) + ' 分钟（连续重启无提升，暂停重启）';
 }
 
 // 熔断冷却倒计时：fail_ts + cooldown，过期就显示「—」
@@ -481,7 +522,7 @@ return view.extend({
 		var itv  = uci.get('tunnel_watchdog', 'settings', 'interval') || '1800';
 		var en   = uci.get('tunnel_watchdog', 'settings', 'enabled');
 		var eng  = uci.get('tunnel_watchdog', 'settings', 'engage') || '2';
-		var qs   = uci.get('tunnel_watchdog', 'settings', 'quiet_start') || '21:00';
+		var qs   = uci.get('tunnel_watchdog', 'settings', 'quiet_start') || '19:30';
 		var qe   = uci.get('tunnel_watchdog', 'settings', 'quiet_end') || '23:30';
 		var cool = uci.get('tunnel_watchdog', 'settings', 'cooldown') || '300';
 
@@ -519,10 +560,16 @@ return view.extend({
 			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
 			// 1.1.22：丢包率是分清「线路拥塞」和「本端服务坏了」的关键
 			row('隧道丢包', 'tw-loss', fmtLoss(st.loss)),
+			// 1.1.23：上行慢、下行快 → 卡在本端上行；两边都慢 → 整条路径，
+			// 这条对比是判断「该不该继续折腾隧道」最省事的一眼
+			row('下行速率', 'tw-rev', numOrDash(st.rev, ' Mbps')),
+			row('TCP 重传', 'tw-retr', fmtRetr(st.retr)),
 			row('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
+			row('正常基线', 'tw-base', fmtBase(st.base)),
 			row('最近检测时间', 'tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
 			row('下次检测', 'tw-next', fmtNext(st.next, running)),
 			row('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
+			row('重启抑制', 'tw-mute', fmtMute(st.mute_end, st.mute)),
 			row('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool)),
 			row('判定说明', 'tw-msg', st.msg || '—')
 		]);
@@ -530,6 +577,7 @@ return view.extend({
 		var omit = uci.get('tunnel_watchdog', 'settings', 'omit') || '3';
 		var strm = uci.get('tunnel_watchdog', 'settings', 'streams') || '4';
 		var durt = uci.get('tunnel_watchdog', 'settings', 'duration') || '8';
+		var rpct = uci.get('tunnel_watchdog', 'settings', 'recover_pct') || '130';
 
 		var cfgTable = E('table', { 'class': 'table' }, [
 			row('对端测速地址', 'tw-peer', peer),
@@ -537,7 +585,10 @@ return view.extend({
 			row('判定阈值', 'tw-th',
 				'速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'.format(thr, rtt, itv)),
 			row('测速方式', 'tw-mode',
-				'%s 秒 / 跳过前 %s 秒 / %s 条并发流'.format(durt, omit, strm))
+				'%s 秒 / 跳过前 %s 秒 / %s 条并发流'.format(durt, omit, strm)),
+			// 这里用拼接而不是 format：字符串里的百分号会被 format 当成占位符吃掉
+			row('恢复线', 'tw-recover',
+				'阈值 × ' + rpct + '%（且不低于基线一半），重启后过了这条线才算真恢复')
 		]);
 
 		var body = E('div', { 'class': 'cbi-map' }, [
@@ -612,7 +663,11 @@ return view.extend({
 		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
 		setText('tw-loss', fmtLoss(st.loss));
+		setText('tw-rev', numOrDash(st.rev, ' Mbps'));
+		setText('tw-retr', fmtRetr(st.retr));
 		setText('tw-bad', fmtBad(st.bad, this._eng));
+		setText('tw-base', fmtBase(st.base));
+		setText('tw-mute', fmtMute(st.mute_end, st.mute));
 		setText('tw-quiet', fmtQuiet(this._qs, this._qe, st.quiet));
 		setText('tw-cool', fmtCool(st.fail_ts, this._cool));
 		setText('tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts));

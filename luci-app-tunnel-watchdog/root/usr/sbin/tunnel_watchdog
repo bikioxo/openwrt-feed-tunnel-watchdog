@@ -8,7 +8,7 @@
 
 # 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
 # 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
-VERSION=1.1.22
+VERSION=1.1.23
 
 CONF=tunnel_watchdog
 SEC=settings
@@ -20,6 +20,9 @@ STATUS=/tmp/tunnel_watchdog.status.json
 TRIGGER=/tmp/tunnel_watchdog.trigger
 REQ=/tmp/tunnel_watchdog.req
 FAILTS=/tmp/tunnel_watchdog.failts
+BASE=/tmp/tunnel_watchdog.base          # 最近 8 次正常速率，用于算「正常基线」
+SUPP=/tmp/tunnel_watchdog.supp          # 重启抑制的截止时间戳
+WASTE=/tmp/tunnel_watchdog.waste        # 连续「重启后也没提升」的轮数
 PIDFILE=/var/run/tunnel_watchdog.pid
 DAEMON_MODE=0
 
@@ -93,7 +96,12 @@ st_num() { sed -n 's/.*"'"$1"'":\([0-9][0-9]*\).*/\1/p' "$STATUS" 2>/dev/null | 
 #   G_QUIET  1 = 当前处于免重启窗口
 #   G_LASTOK 最近一次正常（OK/恢复）的时间戳
 #   G_FAILTS 最近一次熔断的时间戳（0 = 没熔断，用于界面倒计时）
+#   G_REV    反方向（本端下载）速率，"-" = 没测
+#   G_RETR   本次采样的 TCP 重传段数，"-" = iperf3 没给
+#   G_BASE   正常基线（最近 8 次正常速率的中位数）
+#   G_MUTE   1 = 重启抑制中；G_MUTEEND 抑制截止时间戳
 G_LOSS=''; G_BAD=''; G_QUIET=''; G_LASTOK=''; G_FAILTS=''
+G_REV=''; G_RETR=''; G_BASE=''; G_MUTE=''; G_MUTEEND=''
 
 pick_val() {
 	[ -n "$1" ] && { printf '%s' "$1"; return; }
@@ -114,7 +122,7 @@ pick_num() {
 # 1.1.14 之前这里每次都把 speed/rtt 覆盖成 "-"，加上等待期间不写状态，
 # 界面就永远停在上一轮的「空闲待机」。
 set_status() {
-	local s v r m ts chk ls bd qt lok fts
+	local s v r m ts chk ls rv rt bd qt bs mu me lok fts
 	s=$1; v=$2; r=$3; m=$(clean_msg "$4")
 	ts=$(date +%s)
 
@@ -124,106 +132,146 @@ set_status() {
 	[ -n "$r" ] || r='-'
 
 	ls=$(pick_val "$G_LOSS" "$(st_str loss)" '-')
+	rv=$(pick_val "$G_REV" "$(st_str rev)" '-')
+	rt=$(pick_val "$G_RETR" "$(st_str retr)" '-')
+	bs=$(pick_val "$G_BASE" "$(st_str base)" '-')
 	bd=$(pick_num "$G_BAD" "$(st_num bad)" 0)
 	qt=$(pick_num "$G_QUIET" "$(st_num quiet)" 0)
+	mu=$(pick_num "$G_MUTE" "$(st_num mute)" 0)
+	me=$(pick_num "$G_MUTEEND" "$(st_num mute_end)" 0)
 	lok=$(pick_num "$G_LASTOK" "$(st_num last_ok)" 0)
 	fts=$(pick_num "$G_FAILTS" "$(st_num fail_ts)" 0)
 
 	chk=$(st_num check_ts)
 	case "$s" in
-		ok|recovered|failed|unreachable|no_tool|quiet) chk=$ts ;;
+		ok|recovered|marginal|failed|unreachable|no_tool|quiet) chk=$ts ;;
 	esac
 	# 从未测过就保持 0：界面显示「—」，别拿待机时间冒充「最近检测时间」
 	[ -n "$chk" ] || chk=0
 
-	printf '{"state":"%s","speed":"%s","rtt":"%s","loss":"%s","bad":%s,"quiet":%s,"msg":"%s","ts":%s,"check_ts":%s,"next":0,"last_ok":%s,"fail_ts":%s}\n' \
-		"$s" "$v" "$r" "$ls" "$bd" "$qt" "$m" "$ts" "$chk" "$lok" "$fts" > "$STATUS.tmp" 2>/dev/null \
+	printf '{"state":"%s","speed":"%s","rtt":"%s","loss":"%s","rev":"%s","retr":"%s","bad":%s,"quiet":%s,"base":"%s","mute":%s,"mute_end":%s,"msg":"%s","ts":%s,"check_ts":%s,"next":0,"last_ok":%s,"fail_ts":%s}\n' \
+		"$s" "$v" "$r" "$ls" "$rv" "$rt" "$bd" "$qt" "$bs" "$mu" "$me" "$m" "$ts" "$chk" "$lok" "$fts" > "$STATUS.tmp" 2>/dev/null \
 		&& mv "$STATUS.tmp" "$STATUS"
 }
 
 # 只刷新「下次检测时间」，状态与最近一次结果原样保留。
 # 等待期间每 30 秒调一次，界面靠它显示倒计时，也证明守护进程还活着。
 set_next() {
-	local st sp rt ls bd qt ms ck lok fts
+	local st sp rt ls rv rr bd qt bs mu me ms ck lok fts
 	st=$(st_str state); [ -n "$st" ] || st=armed
 	sp=$(st_str speed); [ -n "$sp" ] || sp='-'
 	rt=$(st_str rtt);   [ -n "$rt" ] || rt='-'
 	ls=$(st_str loss);  [ -n "$ls" ] || ls='-'
+	rv=$(st_str rev);   [ -n "$rv" ] || rv='-'
+	rr=$(st_str retr);  [ -n "$rr" ] || rr='-'
+	bs=$(st_str base);  [ -n "$bs" ] || bs='-'
 	bd=$(st_num bad);   [ -n "$bd" ] || bd=0
 	qt=$(st_num quiet); [ -n "$qt" ] || qt=0
+	mu=$(st_num mute);  [ -n "$mu" ] || mu=0
+	me=$(st_num mute_end); [ -n "$me" ] || me=0
 	lok=$(st_num last_ok); [ -n "$lok" ] || lok=0
 	fts=$(st_num fail_ts); [ -n "$fts" ] || fts=0
 	ms=$(st_str msg);   [ -n "$ms" ] || ms='等待检测'
 	ck=$(st_num check_ts); [ -n "$ck" ] || ck=0
 
-	printf '{"state":"%s","speed":"%s","rtt":"%s","loss":"%s","bad":%s,"quiet":%s,"msg":"%s","ts":%s,"check_ts":%s,"next":%s,"last_ok":%s,"fail_ts":%s}\n' \
-		"$st" "$sp" "$rt" "$ls" "$bd" "$qt" "$ms" "$(date +%s)" "$ck" "${1:-0}" "$lok" "$fts" > "$STATUS.tmp" 2>/dev/null \
+	printf '{"state":"%s","speed":"%s","rtt":"%s","loss":"%s","rev":"%s","retr":"%s","bad":%s,"quiet":%s,"base":"%s","mute":%s,"mute_end":%s,"msg":"%s","ts":%s,"check_ts":%s,"next":%s,"last_ok":%s,"fail_ts":%s}\n' \
+		"$st" "$sp" "$rt" "$ls" "$rv" "$rr" "$bd" "$qt" "$bs" "$mu" "$me" "$ms" "$(date +%s)" "$ck" "${1:-0}" "$lok" "$fts" > "$STATUS.tmp" 2>/dev/null \
 		&& mv "$STATUS.tmp" "$STATUS"
 }
 
 gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 > b+0)}'; }
 lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 < b+0)}'; }
 
-# ---------- 测速 ----------
-# 返回： Mbps 数值 / -1 连不上对端 / -2 缺少 iperf3 / -3 被超时杀掉（无响应）
-#
-# 1.1.22：以前只有 -1 / -2，而且命令就是 `iperf3 -t 3`。
-#   · 3 秒的 TCP 测速基本还在慢启动，隧道里还会套一层 TCP 拥塞控制，
-#     测出来的数字剧烈抖动，0~2 Mbps 往往只是「测不准」而不是链路坏了；
-#   · 连不上（服务端没起、端口不通）和「测出来很慢」都会记成 0 Mbps，
-#     于是对端关机的夜晚被当成劣化，反复重启本端服务，越折腾越乱。
-# 现在：-O 跳过慢启动、-P 多流抗单流塌陷，并且把「连不上」和「慢」分开。
-measure_speed() {
-	command -v iperf3 >/dev/null 2>&1 || { echo -2; return; }
-	local err out rc rate num unit tmo
-	err=$(mktemp)
-
-	# 硬超时必须大于「跳过 + 测速」本身（串起 -O 与 -t，另留 15 秒建链余量）。
+# ---------- iperf3 采样 ----------
+# 1.1.23：一次采样同时带回「速率」和「TCP 重传段数」。
+#   · 速率为 Mbps 数值；-1 连不上对端；-2 缺少 iperf3；-3 超时无响应。
+#   · 重传数是判断「真在丢包」还是「被限速/对端发不出来」最硬的证据：
+#     速率 2 Mbps + 重传几百段 → 链路在丢包；速率 2 Mbps 但几乎不重传
+#     → 不是丢包，是限速或对端瓶颈。ICMP 的 8 个包看不见 0.5% 的丢失。
+#   · 传 -R 测反方向（本端下载）：上行慢、下行快 = 卡在本端上行；
+#     两边都慢 = 整条路径或隧道，跟本端服务无关。
+iperf_exec() {
+	local extra plain tmo
+	extra=${1:-}
+	plain=${2:-}
 	tmo=$(( ${OMIT:-3} + ${DURATION:-8} + 15 ))
 
-	if command -v timeout >/dev/null 2>&1; then
-		out=$(timeout "$tmo" iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" -O "$OMIT" -P "$STREAMS" 2>"$err")
-		rc=$?
-	else
-		out=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" -O "$OMIT" -P "$STREAMS" 2>"$err")
-		rc=$?
+	if [ "$plain" = "1" ]; then
+		# 老版本 iperf3 不认 -O/-P 时的退路
+		if command -v timeout >/dev/null 2>&1; then
+			I_OUT=$(timeout "$tmo" iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" $extra 2>"$I_ERR")
+			I_RC=$?
+		else
+			I_OUT=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" $extra 2>"$I_ERR")
+			I_RC=$?
+		fi
+		return
 	fi
 
-	# 老版本 iperf3 不认 -O/-P：退回最保守的参数，别直接判「连不上」
-	if [ "$rc" -ne 0 ] && grep -qi 'unrecognized option\|invalid option\|unknown option\|bad parameter' "$err" 2>/dev/null; then
-		if command -v timeout >/dev/null 2>&1; then
-			out=$(timeout "$tmo" iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
-			rc=$?
-		else
-			out=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" 2>"$err")
-			rc=$?
-		fi
+	if command -v timeout >/dev/null 2>&1; then
+		I_OUT=$(timeout "$tmo" iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" -O "$OMIT" -P "$STREAMS" $extra 2>"$I_ERR")
+		I_RC=$?
+	else
+		I_OUT=$(iperf3 -c "$PEER_IP" -p "$PORT" -t "$DURATION" -O "$OMIT" -P "$STREAMS" $extra 2>"$I_ERR")
+		I_RC=$?
+	fi
+}
+
+# 输出 "速率 重传数"（重传不可得时为 -）
+iperf_rate() {
+	local extra rate num unit retr
+	extra=${1:-}
+	command -v iperf3 >/dev/null 2>&1 || { echo '-2 -'; return; }
+
+	I_ERR=$(mktemp)
+	iperf_exec "$extra"
+
+	if [ "$I_RC" -ne 0 ] && grep -qi 'unrecognized option\|invalid option\|unknown option\|bad parameter' "$I_ERR" 2>/dev/null; then
+		iperf_exec "$extra" 1
 	fi
 
 	# 124 = 被 timeout 杀掉：对端无响应 / 隧道黑洞，和「连不上」分开记
-	if [ "$rc" = 124 ]; then rm -f "$err"; echo -3; return; fi
+	if [ "$I_RC" = 124 ]; then rm -f "$I_ERR"; echo '-3 -'; return; fi
 
 	# 连不上：iperf3 自己报错，且没有任何速率输出
-	if [ "$rc" -ne 0 ] && ! printf '%s' "$out" | grep -q 'bits/sec'; then
-		rm -f "$err"; echo -1; return
+	if [ "$I_RC" -ne 0 ] && ! printf '%s' "$I_OUT" | grep -q 'bits/sec'; then
+		rm -f "$I_ERR"; echo '-1 -'; return
 	fi
-
-	[ -n "$out" ] || { rm -f "$err"; echo -1; return; }
-	rm -f "$err"
+	[ -n "$I_OUT" ] || { rm -f "$I_ERR"; echo '-1 -'; return; }
+	rm -f "$I_ERR"
 
 	# 多流时取 [SUM] 汇总行；单流/老版本退回任意 receiver 行
-	rate=$(printf '%s\n' "$out" | awk '/\[SUM\].*receiver/ {print $(NF-2), $(NF-1); exit}')
-	[ -n "$rate" ] || rate=$(printf '%s\n' "$out" | awk '/receiver/ {print $(NF-2), $(NF-1); exit}')
-	[ -n "$rate" ] || { echo 0; return; }
+	rate=$(printf '%s\n' "$I_OUT" | awk '/\[SUM\].*receiver/ {print $(NF-2), $(NF-1); exit}')
+	[ -n "$rate" ] || rate=$(printf '%s\n' "$I_OUT" | awk '/receiver/ {print $(NF-2), $(NF-1); exit}')
+	[ -n "$rate" ] || { echo '0 -'; return; }
 	num=${rate%% *}
 	unit=${rate##* }
-	case "$num" in ''|*[!0-9.]*) echo 0; return;; esac
+
+	# 重传数：各流 sender 行的倒数第二列求和。
+	# 注意不能按固定列号取 —— iperf3 的 "[  5]" 中间有空格会被 awk 拆成两列，
+	# 而 "[SUM]" 是一个整体，两种行的列号差一位。所以统一取 NF-1，
+	# 并显式排除 [SUM]（它本身就是各流的合计，加上会翻倍）。
+	retr=$(printf '%s\n' "$I_OUT" | awk '$NF=="sender" && $1 != "[SUM]" && $(NF-1) ~ /^[0-9]+$/ {s+=$(NF-1); n++} END{if(n>0) print s}')
+	[ -n "$retr" ] || retr='-'
+
+	case "$num" in ''|*[!0-9.]*) num=0 ;; esac
 	case "$unit" in
-		Gbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v*1000}' ;;
-		Mbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v}' ;;
-		Kbits/sec) awk -v v="$num" 'BEGIN{printf "%.2f\n", v/1000}' ;;
-		*) echo 0 ;;
+		Gbits/sec) num=$(awk -v v="$num" 'BEGIN{printf "%.2f", v*1000}') ;;
+		Kbits/sec) num=$(awk -v v="$num" 'BEGIN{printf "%.2f", v/1000}') ;;
+		Mbits/sec) num=$(awk -v v="$num" 'BEGIN{printf "%.2f", v}') ;;
+		*) num=0 ;;
 	esac
+	printf '%s %s\n' "$num" "$retr"
+}
+
+# 兼容旧调用点：只要速率那一半
+measure_speed() { iperf_rate; }
+
+# 反方向（-R = 对端发、本端收）。连不上/超时一律记 "-"，不参与任何判定。
+measure_rev() {
+	local r
+	r=$(iperf_rate -R)
+	case "${r%% *}" in -1|-2|-3) printf '%s' '-' ;; *) printf '%s' "${r%% *}" ;; esac
 }
 
 # ---------- 测延迟 ----------
@@ -256,6 +304,62 @@ measure_loss() {
 	printf '%s' "$n"
 }
 
+# ---------- 正常基线 ----------
+# 最近 8 次「正常」采样的中位数。两个用途：
+#   ① 日志里写明「这次多少 vs 正常多少」，一眼看出掉了几个百分点；
+#   ② 恢复线取 max(阈值 × 恢复百分比, 基线 × 50%) —— 阈值 15 而基线 47 时，
+#      15.20 Mbps 这种「刚好压线」不算恢复，否则 30 分钟后必然又劣化
+#      （2026-12-13 20:28 就是这样一次假恢复）。
+baseline_median() {
+	[ -f "$BASE" ] || { printf '0'; return; }
+	awk '{a[NR]=$1+0} END{
+		n=NR
+		if (n == 0) { print 0; exit }
+		for (i=1;i<=n;i++) for (j=i+1;j<=n;j++) if (a[j]<a[i]) { t=a[i]; a[i]=a[j]; a[j]=t }
+		if (n%2) printf "%.2f\n", a[(n+1)/2]
+		else printf "%.2f\n", (a[n/2]+a[n/2+1])/2
+	}' "$BASE" 2>/dev/null
+}
+
+baseline_add() {
+	case "${1:-}" in ''|*[!0-9.]*) return 0 ;; esac
+	printf '%s\n' "$1" >> "$BASE" 2>/dev/null
+	tail -n 8 "$BASE" > "$BASE.tmp" 2>/dev/null && mv "$BASE.tmp" "$BASE"
+}
+
+# 恢复线 = max(阈值 × 百分比, 基线的一半)
+recover_line() {
+	awk -v b="${1:-0}" -v t="${2:-15}" -v f="${3:-130}" 'BEGIN{
+		r = t * f / 100
+		if (b + 0 > 0 && b * 0.5 > r) r = b * 0.5
+		printf "%.2f\n", r
+	}'
+}
+
+# ---------- 重启抑制 ----------
+# 连续 SUPP_AFTER 轮「重启打满也没提升」→ 抑制重启 SUPP_MIN 分钟。
+# 依据 2026-12-13 的实测：一晚 6 次重启、共断流约 8 分钟，速率毫无改善
+# （外部拥塞），属于纯负收益。抑制期间照常测速记录，只是不动服务。
+waste_add() {
+	local wn until
+	wn=$(cat "$WASTE" 2>/dev/null || echo 0)
+	case "$wn" in ''|*[!0-9]*) wn=0 ;; esac
+	wn=$(( wn + 1 ))
+	echo "$wn" > "$WASTE" 2>/dev/null
+
+	if [ "${SUPP_AFTER:-2}" -gt 0 ] && [ "$wn" -ge "${SUPP_AFTER:-2}" ] && [ "${SUPP_MIN:-120}" -gt 0 ]; then
+		until=$(( $(date +%s) + SUPP_MIN * 60 ))
+		echo "$until" > "$SUPP" 2>/dev/null
+		G_MUTE=1; G_MUTEEND=$until
+		log "已连续 ${wn} 轮重启无提升 → 抑制重启 ${SUPP_MIN} 分钟，期间只测速记录"
+	fi
+}
+
+waste_clear() {
+	rm -f "$WASTE" "$SUPP" 2>/dev/null
+	G_MUTE=0; G_MUTEEND=0
+}
+
 # ---------- 免重启窗口 ----------
 # quiet_start / quiet_end 形如 21:00，允许跨零点（22:00 → 02:00）；
 # 任一项设成 off 即关闭该功能。命中窗口时只测速记录，不重启隧道服务 ——
@@ -264,7 +368,7 @@ measure_loss() {
 QS=''; QE=''
 quiet_state() {
 	local qs qe now
-	qs=$(cfg quiet_start 21:00)
+	qs=$(cfg quiet_start 19:30)
 	qe=$(cfg quiet_end 23:30)
 	QS=$qs; QE=$qe
 	case "$qs" in off|''|*[!0-9:]*) return 1 ;; esac
@@ -289,23 +393,32 @@ quiet_state() {
 # 结果放全局：S_KIND（ok|slow|rtt|conn|timeout|no_tool）/ S_SPEED / S_RTT / S_LOSS
 # 一次采样要 ~10~30 秒（测速 + 复测 + RTT + 丢包），只在 run_check 里调用。
 sample_once() {
-	local s s2
-	S_KIND=''; S_SPEED=''; S_RTT=''; S_LOSS=''
+	local s s2 k2 r2
+	S_KIND=''; S_SPEED=''; S_RTT=''; S_LOSS=''; S_RETR=''; S_REV=''
 
-	s=$(measure_speed)
-	case "$s" in
+	# iperf_rate 输出「速率 重传」，这里拆开：速率参与判定，重传只做证据
+	s=$(iperf_rate)
+	S_SPEED=${s%% *}
+	S_RETR=${s#* }
+	[ -n "$S_RETR" ] || S_RETR='-'
+
+	case "$S_SPEED" in
 		-2) S_KIND=no_tool; S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 		-1) S_KIND=conn;    S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 		-3) S_KIND=timeout; S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 	esac
 
 	# 达标即不复测（正常路径少跑一次 iperf3，流量减半）；低于阈值才复测取较优值
-	if lt "$s" "$THRESHOLD"; then
-		s2=$(measure_speed)
-		case "$s2" in -1|-2|-3) ;; *) gt "$s2" "$s" && s=$s2 ;; esac
+	if lt "$S_SPEED" "$THRESHOLD"; then
+		s2=$(iperf_rate)
+		k2=${s2%% *}
+		r2=${s2#* }
+		case "$k2" in
+			-1|-2|-3) ;;
+			*) if gt "$k2" "$S_SPEED"; then S_SPEED=$k2; [ -n "$r2" ] && S_RETR=$r2; fi ;;
+		esac
 	fi
 
-	S_SPEED=$s
 	S_RTT=$(measure_rtt)
 	S_LOSS=$(measure_loss)
 	[ -n "$S_LOSS" ] || S_LOSS='-'
@@ -324,6 +437,11 @@ reason_txt() {
 		rtt)     printf 'RTT %sms > %sms' "$S_RTT" "$RTT_MAX" ;;
 		*)       printf '%s' "$S_KIND" ;;
 	esac
+}
+
+# 重传只在真有重传时才进日志，正常的日子不刷噪音
+retr_txt() {
+	case "${S_RETR:-}" in ''|'-'|0) printf '' ;; *) printf '  重传 %s' "$S_RETR" ;; esac
 }
 
 # ---------- 重启目标服务 ----------
@@ -399,9 +517,24 @@ migrate_config() {
 	fi
 }
 
+# 1.1.23：实测晚高峰 18:45 就开始抖，21:00 才进窗口太晚。
+# 只改「还是旧的 21:00 默认值」的机器，用户自己调过的不动。
+migrate_quiet() {
+	local qs
+	qs=$(uci -q get "$CONF.$SEC.quiet_start" 2>/dev/null)
+	[ "$qs" = "21:00" ] || return 0
+	uci -q set "$CONF.$SEC.quiet_start=19:30" || return 0
+	if uci -q commit "$CONF" 2>/dev/null; then
+		log "免重启窗口开始时间已从 21:00 提前到 19:30（实测 18:45 起就开始劣化）"
+	else
+		uci -q revert "$CONF" 2>/dev/null
+	fi
+}
+
 # ---------- 单轮检测（原脚本 check 逻辑） ----------
 run_check() {
 	migrate_config
+	migrate_quiet
 
 	PEER_IP=$(cfg peer_ip 10.10.10.2)
 	PING_IP=$(cfg ping_ip 10.5.5.1)
@@ -420,14 +553,36 @@ run_check() {
 	is_num "$THRESHOLD" || THRESHOLD=15
 	RTT_MAX=$(cfg rtt_max 200)
 	is_num "$RTT_MAX" || RTT_MAX=200
+	RECOVER_PCT=$(cfg_int recover_pct 130 100 300)
+	SUPP_AFTER=$(cfg_int suppress_after 2 0 5)
+	SUPP_MIN=$(cfg_int suppress_minutes 120 0 1440)
+	REV_CHECK=$(cfg rev_check 1)
+
+	# 恢复线 = max(阈值 × 恢复百分比, 正常基线的一半)。
+	# 只在阈值线上来回（15.20 对阈值 15）不算恢复，否则半小时后必然又劣化。
+	BASE_MED=$(baseline_median)
+	RECOVER_LINE=$(recover_line "$BASE_MED" "$THRESHOLD" "$RECOVER_PCT")
+	G_BASE=$BASE_MED
 
 	# 跳过的时长必须给测量留时间：duration=3 + omit=3 会测出空结果
 	[ $(( DURATION - OMIT )) -ge 3 ] || OMIT=0
 
 	[ "$DURATION" -lt 5 ] && log "测速时长 ${DURATION}s 偏短：TCP 隧道前几秒基本在慢启动，建议在「参数设置」改为 8s（跳过 3s）"
 
+	# 重启抑制：连续多轮重启都没有提升时暂停重启（外部拥塞重启无用，
+	# 只会每晚白断流十几次）。抑制期间照常测速、照常记录。
+	MUTE_ACTIVE=0; MUTE_REMAIN=0; MUTE_UNTIL=0
+	if [ -f "$SUPP" ]; then
+		MUTE_UNTIL=$(cat "$SUPP" 2>/dev/null || echo 0)
+		case "$MUTE_UNTIL" in ''|*[!0-9]*) MUTE_UNTIL=0 ;; esac
+		if [ "$MUTE_UNTIL" -gt "$(date +%s)" ]; then
+			MUTE_ACTIVE=1
+			MUTE_REMAIN=$(( MUTE_UNTIL - $(date +%s) ))
+		fi
+	fi
+
 	# 熔断冷却：上轮彻底失败后，冷却期内不再反复重启
-	if [ "$COOLDOWN" -gt 0 ] && [ -f "$FAILTS" ]; then
+	if [ "$MUTE_ACTIVE" = "0" ] && [ "$COOLDOWN" -gt 0 ] && [ -f "$FAILTS" ]; then
 		_last=$(cat "$FAILTS" 2>/dev/null || echo 0)
 		case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
 		if [ $(( $(date +%s) - _last )) -lt "$COOLDOWN" ]; then
@@ -455,6 +610,7 @@ run_check() {
 	# 放在锁之后，前面那些「跳过本轮」的早退分支就不会把它写脏。
 	# 附加字段（丢包/连续劣化/窗口）本轮重新算，last_ok 与 fail_ts 沿用上一次。
 	G_LOSS=''; G_BAD=0; G_QUIET=0; G_LASTOK=''; G_FAILTS=''
+	G_REV=''; G_RETR=''; G_MUTE=$MUTE_ACTIVE; G_MUTEEND=$MUTE_UNTIL
 	set_status checking "" "" "正在测速并测量延迟…"
 
 	# ---- 采样：坏样本 10 秒后复测，连续 ENGAGE 次才认定劣化 ----
@@ -465,8 +621,9 @@ run_check() {
 	svc_fixed=0
 	while :; do
 		sample_once
-		# 丢包率是「为什么劣化」的证词：测出来就带上，测不出沿用上一次
+		# 丢包率 / 重传数是「为什么劣化」的证词：测出来就带上，测不出沿用上一次
 		[ -n "$S_LOSS" ] && G_LOSS=$S_LOSS
+		[ -n "$S_RETR" ] && G_RETR=$S_RETR
 
 		case "$S_KIND" in
 			no_tool)
@@ -482,7 +639,10 @@ run_check() {
 				G_FAILTS=0
 				echo 0 > "$STATE"
 				rm -f "$FAILTS"
-				log "OK  ${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%"
+				waste_clear
+				baseline_add "$S_SPEED"
+				G_BASE=$(baseline_median)
+				log "OK  ${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_txt)"
 				set_status ok "$S_SPEED" "$S_RTT" "速率与延迟均正常"
 				unlock
 				return 0
@@ -518,10 +678,30 @@ run_check() {
 			;;
 	esac
 
-	# ---- 免重启窗口：只记录，不重启 ----
+	G_RETR=$S_RETR
+
+	# ---- 反方向测速：只有「连上了但慢」才做 ----
+	# 上行慢、下行快 → 卡在本端上行（家宽晚高峰上行拥塞最常见）；
+	# 上下行一起慢 → 整条路径或隧道本身，跟本端服务无关。
+	if [ "${REV_CHECK:-1}" = "1" ] && [ "$S_KIND" = "slow" ]; then
+		S_REV=$(measure_rev)
+		G_REV=$S_REV
+		log "反向测速：下行 ${S_REV} Mbps（上行 ${S_SPEED} Mbps）"
+	fi
+
+	# ---- 只记录不动手：重启抑制 / 免重启窗口 ----
+	# 两种原因的处置完全一样：测速、记录、不动服务。
+	if [ "$MUTE_ACTIVE" = "1" ]; then
+		G_QUIET=0
+		log "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟）：本轮劣化只记录（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%）"
+		set_status quiet "$S_SPEED" "$S_RTT" "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟），劣化仅记录"
+		unlock
+		return 0
+	fi
+
 	if quiet_state; then
 		G_QUIET=1
-		log "免重启窗口 ${QS}-${QE}：本轮劣化只记录，不重启隧道服务（${S_SPEED} Mbps / 丢包 ${S_LOSS}%）"
+		log "免重启窗口 ${QS}-${QE}：本轮劣化只记录，不重启隧道服务（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%）"
 		set_status quiet "$S_SPEED" "$S_RTT" "免重启窗口 ${QS}-${QE} 内劣化，仅记录不重启"
 		unlock
 		return 0
@@ -529,7 +709,7 @@ run_check() {
 	G_QUIET=0
 
 	# ---- 劣化，连环重试 ----
-	log "劣化  ${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%（阈值 ${THRESHOLD} Mbps / ${RTT_MAX}ms）→ 进入自动重试修复流程"
+	log "劣化  上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_txt)（阈值 ${THRESHOLD} / 基线 ${BASE_MED} / 恢复线 ${RECOVER_LINE} Mbps）→ 进入自动重试修复流程"
 	local attempt recovered speed rtt
 	attempt=1
 	recovered=0
@@ -568,14 +748,26 @@ run_check() {
 		[ -n "$S_LOSS" ] && G_LOSS=$S_LOSS
 
 		if [ "$S_KIND" = "ok" ]; then
-			G_BAD=0
-			G_LASTOK=$(date +%s)
-			G_FAILTS=0
-			echo 0 > "$STATE"
-			rm -f "$FAILTS"
-			log "第 ${attempt} 次重启后成功恢复：${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%"
-			set_status recovered "$S_SPEED" "$S_RTT" "第 ${attempt} 次重启后恢复"
-			recovered=1
+			if gt "$S_SPEED" "$RECOVER_LINE"; then
+				G_BAD=0
+				G_LASTOK=$(date +%s)
+				G_FAILTS=0
+				echo 0 > "$STATE"
+				rm -f "$FAILTS"
+				waste_clear
+				baseline_add "$S_SPEED"
+				G_BASE=$(baseline_median)
+				log "第 ${attempt} 次重启后成功恢复：${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_txt)（恢复线 ${RECOVER_LINE}）"
+				set_status recovered "$S_SPEED" "$S_RTT" "第 ${attempt} 次重启后恢复到 ${S_SPEED} Mbps"
+				recovered=1
+				break
+			fi
+			# 过了阈值但没回到恢复线：弱恢复。再多重启一次只会多断一次流，
+			# 所以停手，但如实标成「弱恢复」而不是「已恢复」。
+			speed=$S_SPEED
+			rtt=$S_RTT
+			log "第 ${attempt} 次重启后弱恢复：${S_SPEED} Mbps（阈值 ${THRESHOLD}，恢复线 ${RECOVER_LINE}）→ 停止本轮重启"
+			recovered=2
 			break
 		fi
 
@@ -591,7 +783,7 @@ run_check() {
 		speed=$S_SPEED
 		rtt=$S_RTT
 		G_BAD=$(( G_BAD + 1 ))
-		log "第 ${attempt} 次重启后仍劣化：${speed} Mbps（RTT ${rtt}ms，丢包 ${G_LOSS}%）"
+		log "第 ${attempt} 次重启后仍劣化：${speed} Mbps（RTT ${rtt}ms，丢包 ${G_LOSS}%$(retr_txt)）"
 		attempt=$((attempt + 1))
 		if [ "$attempt" -le "$ATTEMPTS" ]; then
 			log "等待 10 秒后进行下一次重启..."
@@ -604,10 +796,19 @@ run_check() {
 		return 0
 	fi
 
-	log "连续 ${ATTEMPTS} 次重启均未能恢复，熔断停机，下个周期再试。"
+	if [ "$recovered" -eq 2 ]; then
+		# 弱恢复也算一次「重启没带来实质改善」，连续两轮就抑制重启
+		waste_add
+		set_status marginal "$speed" "$rtt" "弱恢复到 ${speed} Mbps（恢复线 ${RECOVER_LINE} Mbps），已停止重启"
+		unlock
+		return 0
+	fi
+
+	log "连续 ${ATTEMPTS} 次重启均未能恢复（基线 ${BASE_MED} / 恢复线 ${RECOVER_LINE} Mbps），熔断停机，下个周期再试。"
 	echo 3 > "$STATE"
 	date +%s > "$FAILTS"
 	G_FAILTS=$(date +%s)
+	waste_add
 	set_status failed "$speed" "$rtt" "重启 ${ATTEMPTS} 次仍未恢复"
 	unlock
 	return 1
@@ -714,6 +915,7 @@ cmd_enable() {
 cmd_daemon() {
 	echo $$ > "$PIDFILE"
 	migrate_config
+	migrate_quiet
 	log "守护进程启动 (pid $$, 后端 $VERSION)"
 
 	local enabled delay interval end remain sec reload_msg idle_logged=0
