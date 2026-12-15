@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.24';
+var VER    = '1.1.25';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -24,7 +24,10 @@ var CSS = [
 	'.tw-dot.notice{--tw-rgb:100,116,139}',
 	'.tw-dot.busy{animation:tw-breathe 1.8s ease-in-out infinite}',
 	'@keyframes tw-breathe{0%,100%{box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}' +
-	'50%{box-shadow:0 0 0 7px rgba(var(--tw-rgb),0)}}'
+	'50%{box-shadow:0 0 0 7px rgba(var(--tw-rgb),0)}}',
+	// 1.1.25：折叠区开关做成不抢眼的文字链接
+	'.tw-more a{color:inherit;opacity:.72;font-size:.9em;text-decoration:none;cursor:pointer}' +
+	'.tw-more a:hover{opacity:1;text-decoration:underline}'
 ].join('\n');
 
 var STATE = {
@@ -114,6 +117,15 @@ function fmtLoss(v) {
 	var f = parseFloat(v);
 
 	return isNaN(f) ? '—' : f + ' %';
+}
+
+// 1.1.25：上行/下行合并成一行，省掉一行独立标签。
+// 下行是 -R 反向测速，没测到（未启用或失败）时只显示上行。
+function fmtRate(up, dn) {
+	var u = '上行 ' + numOrDash(up, ' Mbps');
+	var d = numOrDash(dn, ' Mbps');
+
+	return d === '—' ? u : u + ' · 下行 ' + d;
 }
 
 // 连续劣化采样次数 / 需要几次才动手
@@ -273,6 +285,27 @@ return view.extend({
 	// 纯展示页，框架底部栏一律不生成（双保险，不怕 LuCI 版本差异）
 	addFooter: function() {
 		return E([]);
+	},
+
+	// 1.1.25：实时状态里诊断行的展开/收起。只切 display，不重建 DOM，
+	// 隐藏行上的 setText 仍照常工作，展开后拿到的就是最新值。
+	toggleAdv: function(ev) {
+		if (ev && ev.preventDefault)
+			ev.preventDefault();
+
+		var rows = this._adv || [];
+		var hidden = rows.length > 0 && rows[0].style.display === 'none';
+
+		rows.forEach(function(r) { r.style.display = hidden ? '' : 'none'; });
+
+		var a = document.getElementById('tw-adv-toggle');
+
+		if (a) {
+			a.textContent = hidden
+				? '收起诊断信息 ▴'
+				: '显示诊断信息（' + rows.length + ' 项）▾';
+			a.setAttribute('aria-expanded', hidden ? 'true' : 'false');
+		}
 	},
 
 	load: function() {
@@ -548,31 +581,70 @@ return view.extend({
 			E('span', { 'class': 'tw-state-text' }, bi.txt)
 		]);
 
-		var statusTable = E('table', { 'class': 'table' }, [
+		// 1.1.25：实时状态只留「一眼要看」的 5 行，诊断用的 7 项收进折叠区。
+		// 前两个版本（1.1.22 / 1.1.23）一路加行加到 15 行，信息过载，
+		// 平时态用户只需要：链路是否正常、快不快、稳不稳、什么时候查过。
+		//
+		// 检测时间把「最近一次 + 下次」并成一行（两个 span 各自更新，
+		// 这样 updateState / updateRuntime 不用改）。
+		var timeCell = E('td', { 'class': 'td' }, [
+			E('span', { 'id': 'tw-time' }, fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
+			' · 下次 ',
+			E('span', { 'id': 'tw-next' }, fmtNext(st.next, running))
+		]);
+
+		// 折叠区的行：默认隐藏，点表格底部的链接展开。
+		// 轮询只 setText 不重绘表格，所以展开后不会被 3 秒一轮的刷新弹回。
+		var advRows = [];
+
+		function advRow(label, id, initial) {
+			var r = row(label, id, initial);
+			r.style.display = 'none';
+			advRows.push(r);
+			return r;
+		}
+
+		this._adv = advRows;
+
+		var runText = running
+			? (st.state === 'idle' ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
+			: '未运行';
+
+		var advBody = [
+			advRow('守护进程', 'tw-run', runText),
+			advRow('TCP 重传', 'tw-retr', fmtRetr(st.retr)),
+			advRow('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
+			advRow('正常基线', 'tw-base', fmtBase(st.base)),
+			advRow('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
+			advRow('重启抑制', 'tw-mute', fmtMute(st.mute_end, st.mute)),
+			advRow('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool))
+		];
+
+		var advLink = E('a', {
+			'id': 'tw-adv-toggle',
+			'href': '#',
+			'role': 'button',
+			'aria-expanded': 'false',
+			'click': ui.createHandlerFn(this, 'toggleAdv')
+		}, '显示诊断信息（' + advRows.length + ' 项）▾');
+
+		var statusTable = E('table', { 'class': 'table', 'id': 'tw-status-table' }, [
 			E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'th', 'width': '34%' }, '链路状态'),
 				stateCell
 			]),
-			row('守护进程', 'tw-run', running
-				? (st.state === 'idle' ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
-				: '未运行'),
-			row('当前速率', 'tw-speed', numOrDash(st.speed, ' Mbps')),
+			row('当前速率', 'tw-speed', fmtRate(st.speed, st.rev)),
 			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
-			// 1.1.22：丢包率是分清「线路拥塞」和「本端服务坏了」的关键
 			row('隧道丢包', 'tw-loss', fmtLoss(st.loss)),
-			// 1.1.23：上行慢、下行快 → 卡在本端上行；两边都慢 → 整条路径，
-			// 这条对比是判断「该不该继续折腾隧道」最省事的一眼
-			row('下行速率', 'tw-rev', numOrDash(st.rev, ' Mbps')),
-			row('TCP 重传', 'tw-retr', fmtRetr(st.retr)),
-			row('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
-			row('正常基线', 'tw-base', fmtBase(st.base)),
-			row('最近检测时间', 'tw-time', fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
-			row('下次检测', 'tw-next', fmtNext(st.next, running)),
-			row('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
-			row('重启抑制', 'tw-mute', fmtMute(st.mute_end, st.mute)),
-			row('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool)),
-			row('判定说明', 'tw-msg', st.msg || '—')
-		]);
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, '检测时间'),
+				timeCell
+			]),
+			row('判定说明', 'tw-msg', st.msg || '—'),
+			E('tr', { 'class': 'tr tw-more' }, [
+				E('td', { 'class': 'td', 'colspan': 2, 'style': 'text-align:center;padding:6px 8px' }, advLink)
+			])
+		].concat(advBody));
 
 		var omit = uci.get('tunnel_watchdog', 'settings', 'omit') || '3';
 		var strm = uci.get('tunnel_watchdog', 'settings', 'streams') || '4';
@@ -660,10 +732,9 @@ return view.extend({
 		this._raw = st;
 		this.paintState();
 
-		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
+		setText('tw-speed', fmtRate(st.speed, st.rev));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
 		setText('tw-loss', fmtLoss(st.loss));
-		setText('tw-rev', numOrDash(st.rev, ' Mbps'));
 		setText('tw-retr', fmtRetr(st.retr));
 		setText('tw-bad', fmtBad(st.bad, this._eng));
 		setText('tw-base', fmtBase(st.base));

@@ -72,15 +72,15 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*   # 24.10 出 .ipk，25.12 出
 
 ```bash
 # OpenWrt 24.10 及更早
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.24-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.25-1_all.ipk
 
 # OpenWrt 25.12 起（apk）—— 自签包必须带 --allow-untrusted
-apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.24-r1.apk
+apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.25-r1.apk
 
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
-> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.24-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
+> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.25-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
 
 ### 方式 C：不想动源码树，用 feeds 挂外部目录
 
@@ -470,6 +470,19 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 适配 | 窄屏（≤640px）隐藏时间小字，把宽度让给状态文字；长提示（如「守护进程未运行…」）自动折行，圆点始终贴第一行左侧，不会溢出屏幕。 |
 | 实现 | 样式内联在视图里（`var CSS` + `<style>` 节点），改配色不用再动 Makefile 装 CSS 文件；因此仍然只改 `overview_v1_1_20.js` 一个文件。 |
 | 自检 | Chrome 无头渲染（亮/暗、900px/500px、260px 三档）比对：卡片宽度贴合内容、长文本换行不溢出、圆点与首行对齐、时间小字隐匿正常；Node 桩验证 `tw-status success`（无 `alert-message`）、轮询切换 warning/notice 时圆点与文字节点不被 `textContent` 覆盖、`checking` 态带 `busy`。 |
+
+---
+
+## 六之二十七、1.1.25 变更记录（实时状态精简：默认 6 行 + 诊断折叠）
+
+| 类型 | 内容 |
+|---|---|
+| 精简 | 1.1.22 / 1.1.23 往「实时状态」里一路加行，加到 15 行后日常查看信息过载。本版收敛为**默认 6 行**：链路状态、当前速率（上行 · 下行合并）、链路延迟 RTT、隧道丢包、检测时间（最近 + 下次合并）、判定说明。 |
+| 折叠 | 其余 7 项诊断信息收进表格底部的「显示诊断信息（7 项）▾」：守护进程、TCP 重传、连续劣化、正常基线、免重启窗口、重启抑制、熔断冷却。点一下展开、再点收起；3 秒轮询只 `setText` 不重绘表格，展开状态不会被刷新弹回。 |
+| 合并 | 「当前速率」一行写 `上行 48 Mbps · 下行 36.3 Mbps`；下行未测到（`rev_check=0` 或反向测速失败）时只显示「上行 x Mbps」，不留一个「—」；旧后端没有 `rev` 字段同样兜底。 |
+| 合并 | 「最近检测时间」+「下次检测」并成「检测时间」一行：`2026-12-15 09:45:02 · 下次 10:15:02（约 3 分钟后）`。两个 span 各自更新，倒计时逻辑不变。 |
+| 版本 | 1.1.24 → 1.1.25：Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四个 path 四处对齐（视图改名的原因同前：`?v=` 取 LuCI 版本号，不改名浏览器会吃旧缓存）。 |
+| 自检 | `node --check` / `sh -n` 通过；Node 桩验证：状态表 14 个 tr = 6 可见行 + 折叠开关行 + 7 隐藏行，折叠项顺序正确；`updateState` 刷新速率（含无下行/旧后端兜底）与窗口文案；`toggleAdv` 展开后 7 行可见、链接文字与 `aria-expanded` 同步、再点收回；Chrome 无头截图目检默认态与展开态。 |
 
 ---
 
