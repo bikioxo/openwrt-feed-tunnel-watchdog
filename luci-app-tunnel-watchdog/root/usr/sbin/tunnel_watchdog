@@ -8,7 +8,7 @@
 
 # 后端版本号：界面上的「插件 vX」是前端文件里的常量，两者独立演进，
 # 用 `tunnel_watchdog version` 可以确认设备上跑的是哪一版后端脚本。
-VERSION=1.1.26
+VERSION=1.1.27
 
 CONF=tunnel_watchdog
 SEC=settings
@@ -144,7 +144,7 @@ set_status() {
 
 	chk=$(st_num check_ts)
 	case "$s" in
-		ok|recovered|marginal|failed|unreachable|no_tool|quiet) chk=$ts ;;
+		ok|recovered|marginal|failed|unreachable|no_tool|quiet|muted) chk=$ts ;;
 	esac
 	# 从未测过就保持 0：界面显示「—」，别拿待机时间冒充「最近检测时间」
 	[ -n "$chk" ] || chk=0
@@ -707,7 +707,9 @@ run_check() {
 	if [ "$MUTE_ACTIVE" = "1" ]; then
 		G_QUIET=0
 		log "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟）：本轮劣化只记录（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%）"
-		set_status quiet "$S_SPEED" "$S_RTT" "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟），劣化仅记录"
+		# 1.1.27：抑制与窗口共用 quiet 会让状态行都显示「夜间劣化·未重启」，
+		# 分不清是哪个在拦。抑制单独用 muted，前端有对应文案。
+		set_status muted "$S_SPEED" "$S_RTT" "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟），劣化仅记录"
 		unlock
 		return 0
 	fi

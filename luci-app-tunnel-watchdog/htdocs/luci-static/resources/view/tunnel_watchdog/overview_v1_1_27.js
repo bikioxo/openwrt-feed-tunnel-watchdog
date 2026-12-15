@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.26';
+var VER    = '1.1.27';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -41,6 +41,8 @@ var STATE = {
 	failed:      [ '修复失败（已熔断）', 'error' ],
 	// 1.1.22：免重启窗口内查到劣化，只记录不动服务
 	quiet:       [ '夜间劣化·未重启', 'warning' ],
+	// 1.1.27：重启抑制单独一个状态，不再和窗口共用「夜间劣化」文案
+	muted:       [ '重启抑制中·仅记录', 'warning' ],
 	// 1.1.23：重启后过了阈值但没回到恢复线 —— 如实标「弱」，不假装恢复
 	marginal:    [ '弱恢复·仍低于基线', 'warning' ],
 	idle:        [ '空闲待机', 'notice' ],

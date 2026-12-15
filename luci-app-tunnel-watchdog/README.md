@@ -72,15 +72,15 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*   # 24.10 出 .ipk，25.12 出
 
 ```bash
 # OpenWrt 24.10 及更早
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.26-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.27-1_all.ipk
 
 # OpenWrt 25.12 起（apk）—— 自签包必须带 --allow-untrusted
-apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.26-r1.apk
+apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.27-r1.apk
 
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
-> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.26-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
+> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.27-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
 
 ### 方式 C：不想动源码树，用 feeds 挂外部目录
 
@@ -497,6 +497,17 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 文案 | 4 个字段的说明去掉「填 off / 填 0 关闭」，改为指向各自的总开关。 |
 | 版本 | 1.1.25 → 1.1.26：Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四处 path 对齐。 |
 | 自检 | `node --check`、`sh -n` 通过；Node 桩 6 个场景：默认开启、关窗口→`collect` 输出 off/off 且校验通过、关抑制→0/0、配置 off/0 回显为未勾选+灰显+默认值、重开→按默认值保存、放弃修改/填入默认值同步开关；Chrome 无头截图目检开/关两态。 |
+
+---
+
+## 六之二十九、1.1.27 变更记录（重启抑制独立状态，不再与免重启窗口共用文案）
+
+| 类型 | 内容 |
+|---|---|
+| 后端 | 抑制分支不再写 `state=quiet`，改为 `state=muted`（`msg` 仍写「重启抑制中（剩余 N 分钟），劣化仅记录」）；`set_status` 的 `check_ts` 刷新列表加入 `muted`。免重启窗口的两处（劣化命中窗口、重启途中进入窗口）仍为 `quiet`。 |
+| 前端 | 「实时状态」状态映射新增 `muted: ['重启抑制中·仅记录', 'warning']`。现在三种拦截一眼可分：`重启抑制中·仅记录`（抑制）/ `夜间劣化·未重启`（窗口）/ `已进入免重启窗口…`。 |
+| 版本 | 1.1.26 → 1.1.27：Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四处 path 对齐。 |
+| 自检 | `sh -n`、`node --check` 通过；实跑 `set_status muted` 输出 `{"state":"muted",...,"check_ts":<已刷新>,"mute":0,...}`；Node 桩渲染 `state=muted`：圆点 warning 不呼吸、文字「重启抑制中·仅记录」、折叠区「重启抑制」倒计时文案正常，`state=quiet` 仍显示「夜间劣化·未重启」。 |
 
 ---
 
