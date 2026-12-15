@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-tunnel-watchdog
-PKG_VERSION:=1.1.25
+PKG_VERSION:=1.1.26
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Biki

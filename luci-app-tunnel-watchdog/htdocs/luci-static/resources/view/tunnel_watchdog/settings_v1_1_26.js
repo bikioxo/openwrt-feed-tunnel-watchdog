@@ -9,7 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.25';                        // 本文件的版本（前端）
+var VER    = '1.1.26';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -86,19 +86,19 @@ var FIELDS = [
 	},
 	{
 		key: 'suppress_after', title: '重启抑制 · 连续无效轮数', type: 'int', def: '2', min: 0, max: 5,
-		desc: '连续这么多轮「重启打满也没提升」就暂停重启。夜间外部拥塞重启无用，只会白断流。填 0 关闭。'
+		desc: '连续这么多轮「重启打满也没提升」就暂停重启。夜间外部拥塞重启无用，只会白断流。由上方「启用重启抑制」总开关控制。'
 	},
 	{
 		key: 'suppress_minutes', title: '重启抑制 · 暂停时长（分钟）', type: 'int', def: '120', min: 0, max: 1440,
-		desc: '抑制期间照常测速、照常记录，只是不动服务。填 0 关闭。'
+		desc: '抑制期间照常测速、照常记录，只是不动服务。'
 	},
 	{
 		key: 'quiet_start', title: '免重启窗口 · 开始', type: 'time', def: '19:30', model: 'off',
-		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。默认 19:30 起：实测 18:45 就开始抖。填 off 表示关闭该功能。'
+		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。默认 19:30 起：实测 18:45 就开始抖。由上方「启用免重启窗口」总开关控制。'
 	},
 	{
 		key: 'quiet_end', title: '免重启窗口 · 结束', type: 'time', def: '23:30', model: 'off',
-		desc: '可跨零点，例如 22:00 → 02:00。填 off 表示关闭该功能。'
+		desc: '可跨零点，例如 22:00 → 02:00。'
 	},
 	{
 		key: 'restart_dead_svc', title: '本端服务停止时自动拉起', type: 'bool', def: '1',
@@ -208,6 +208,21 @@ return view.extend({
 			else
 				out[f.key] = (n.value || '').trim();
 		});
+
+		// 1.1.26：夜间保护总开关。关掉就把这 4 项写成后端认的「关闭值」：
+		// 窗口 off / off，抑制 0 / 0（quiet_state 与 waste_add 都按这个判）。
+		var nodes = this._nodes || {};
+
+		if (nodes.tw_quiet_on && !nodes.tw_quiet_on.checked) {
+			out.quiet_start = 'off';
+			out.quiet_end = 'off';
+		}
+
+		if (nodes.tw_supp_on && !nodes.tw_supp_on.checked) {
+			out.suppress_after = '0';
+			out.suppress_minutes = '0';
+		}
+
 		return out;
 	},
 
@@ -330,12 +345,20 @@ return view.extend({
 			var n = document.getElementById('tw_' + f.key);
 			if (!n)
 				return;
-			var val = self.value(f.key, f.def);
+			var val = String(self.value(f.key, f.def));
+			if (f.type === 'time' && val === 'off')
+				val = f.def;
+			if ((f.key === 'suppress_after' || f.key === 'suppress_minutes') && val === '0')
+				val = f.def;
 			if (f.type === 'bool')
 				n.checked = (val === '1');
 			else
 				n.value = val;
 		});
+
+		this.applyNightSwitches(
+			String(this.value('quiet_start', '19:30')) !== 'off' && String(this.value('quiet_end', '23:30')) !== 'off',
+			parseInt(this.value('suppress_after', '2'), 10) > 0 && parseInt(this.value('suppress_minutes', '120'), 10) > 0);
 
 		ui.addNotification(null, E('p', {}, '已恢复为已保存的值'), 'info');
 	},
@@ -350,6 +373,9 @@ return view.extend({
 			else
 				n.value = f.def;
 		});
+
+		this.applyNightSwitches(true, true);
+
 		ui.addNotification(null, E('p', {}, '已填入默认值，需点击「保存并应用」才会生效'), 'info');
 	},
 
@@ -358,9 +384,18 @@ return view.extend({
 	// 检查 30 秒、更新 120 秒各有硬超时，按钮不会永久转圈。
 
 	renderField: function(f) {
-		var val = this.value(f.key, f.def);
+		var val = String(this.value(f.key, f.def));
 		var id = 'tw_' + f.key;
 		var input;
+
+		// 1.1.26：总开关关掉时，配置里存的是 off / 0；输入框仍显示默认值（灰掉），
+		// 用户重新打开开关即可直接保存，不用再手填一遍。
+		if (f.type === 'time' && val === 'off')
+			val = f.def;
+		if ((f.key === 'suppress_after' || f.key === 'suppress_minutes') && val === '0')
+			val = f.def;
+
+		this._nodes = this._nodes || {};
 
 		if (f.type === 'bool') {
 			input = el('input', {
@@ -386,6 +421,8 @@ return view.extend({
 			input.value = val;
 		}
 
+		this._nodes[id] = input;
+
 		return el('div', { 'class': 'cbi-value' }, [
 			el('label', { 'class': 'cbi-value-title', 'for': id }, f.title),
 			el('div', { 'class': 'cbi-value-field' }, [
@@ -393,6 +430,31 @@ return view.extend({
 				f.desc ? el('div', { 'class': 'cbi-value-description' }, f.desc) : ''
 			])
 		]);
+	},
+
+	// 1.1.26：夜间保护两个总开关的状态就是既有配置值的投影——
+	// 窗口：quiet_start / quiet_end 任一为 off 即关；抑制：suppress_after / suppress_minutes 任一为 0 即关。
+	// 不新增配置项，后端不用改（quiet_state / waste_add 早已按 off / 0 判关闭）。
+	setNightDisabled: function(keys, dis) {
+		var nodes = this._nodes || {};
+
+		keys.forEach(function(k) {
+			var n = nodes['tw_' + k];
+			if (n)
+				n.disabled = !!dis;
+		});
+	},
+
+	applyNightSwitches: function(qOn, sOn) {
+		var nodes = this._nodes || {};
+
+		if (nodes.tw_quiet_on)
+			nodes.tw_quiet_on.checked = !!qOn;
+		if (nodes.tw_supp_on)
+			nodes.tw_supp_on.checked = !!sOn;
+
+		this.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qOn);
+		this.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sOn);
 	},
 
 	renderSection: function(title, keys) {
@@ -405,6 +467,66 @@ return view.extend({
 
 		return el('div', { 'class': 'cbi-section' }, [
 			el('h3', {}, title),
+			el('div', { 'class': 'cbi-section-node' }, rows)
+		]);
+	},
+
+	// 1.1.26：夜间保护区块带两个总开关（窗口 / 抑制）。关闭时对应输入框变灰、
+	// 保存时写成后端认的 off / 0；重新勾上则按输入框（或默认值）保存。
+	renderNightSection: function() {
+		var self = this;
+		var qs = String(this.value('quiet_start', '19:30'));
+		var qe = String(this.value('quiet_end', '23:30'));
+		var qOn = (qs !== 'off' && qe !== 'off');
+		var sOn = parseInt(this.value('suppress_after', '2'), 10) > 0
+			&& parseInt(this.value('suppress_minutes', '120'), 10) > 0;
+
+		function switchRow(id, title, desc, on) {
+			var cb = el('input', { 'id': id, 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
+			cb.checked = !!on;
+			return {
+				cb: cb,
+				node: el('div', { 'class': 'cbi-value' }, [
+					el('label', { 'class': 'cbi-value-title', 'for': id }, title),
+					el('div', { 'class': 'cbi-value-field' }, [
+						cb,
+						el('div', { 'class': 'cbi-value-description' }, desc)
+					])
+				])
+			};
+		}
+
+		function fieldsOf(keys) {
+			return FIELDS.filter(function(f) { return keys.indexOf(f.key) !== -1; })
+				.map(function(f) { return self.renderField(f); });
+		}
+
+		var qSw = switchRow('tw_quiet_on', '启用免重启窗口',
+			'关闭后，窗口时段内劣化也会照常重启隧道。默认开启：19:30 ~ 23:30 只测速记录、不重启。', qOn);
+		var sSw = switchRow('tw_supp_on', '启用重启抑制',
+			'关闭后，连续重启无提升也不会暂停重启。默认开启：连续 2 轮无效暂停 120 分钟，期间只测速记录。', sOn);
+
+		this._nodes = this._nodes || {};
+		this._nodes.tw_quiet_on = qSw.cb;
+		this._nodes.tw_supp_on = sSw.cb;
+
+		qSw.cb.addEventListener('change', function() {
+			self.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qSw.cb.checked);
+		});
+		sSw.cb.addEventListener('change', function() {
+			self.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sSw.cb.checked);
+		});
+
+		var rows = [ qSw.node ]
+			.concat(fieldsOf([ 'quiet_start', 'quiet_end' ]))
+			.concat([ sSw.node ])
+			.concat(fieldsOf([ 'suppress_after', 'suppress_minutes' ]));
+
+		this.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qOn);
+		this.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sOn);
+
+		return el('div', { 'class': 'cbi-section' }, [
+			el('h3', {}, '夜间保护（窗口 / 抑制）'),
 			el('div', { 'class': 'cbi-section-node' }, rows)
 		]);
 	},
@@ -455,25 +577,8 @@ return view.extend({
 			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
 			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration', 'omit', 'streams' ]),
 			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'engage', 'settle', 'recover_pct', 'max_attempts', 'cooldown', 'rev_check', 'restart_dead_svc', 'easytier_init' ]),
-			this.renderSection('夜间保护（窗口 / 抑制）', [ 'quiet_start', 'quiet_end', 'suppress_after', 'suppress_minutes' ]),
+			this.renderNightSection(),
 			this.renderSection('日志', [ 'log_max_kb' ]),
-
-
-			el('div', { 'class': 'cbi-section' }, [
-				el('h3', {}, '判定逻辑'),
-				el('div', { 'class': 'cbi-section-node' }, [
-					el('ul', { 'style': 'margin:0;padding-left:1.4em;line-height:1.8' }, [
-						el('li', {}, '测速：跳过前 N 秒 + 多流；低于阈值才复测取较优值（正常时省一半流量），再测 RTT 与丢包。'),
-						el('li', {}, '坏样本 10 秒后自动复测，连续「连续劣化采样次数」次仍不达标才认定劣化。'),
-						el('li', {}, '连不上对端（iperf3 报连接失败 / 超时）判为「对端不可达」，只记录，不重启 —— 本端服务若已停止才拉起它。'),
-						el('li', {}, '免重启窗口内即使劣化也只记录，不动服务；窗口结束后恢复正常策略。'),
-						el('li', {}, '劣化后重启隧道服务并在等待时间结束后复测，最多连续重启设定次数。'),
-						el('li', {}, '复测要回到「恢复线」（阈值 × 百分比，且不低于基线一半）才算真恢复；只压线的算弱恢复，立即停止重启。'),
-						el('li', {}, '全部失败则本轮熔断，冷却时间过后再试，不会无限重启。'),
-						el('li', {}, '连续多轮重启都无提升则进入重启抑制：照常测速记录，暂停重启一段时间。')
-					])
-				])
-			]),
 
 			// 保存过程日志（1.1.8 起）——卡在哪一步一目了然
 			el('pre', {

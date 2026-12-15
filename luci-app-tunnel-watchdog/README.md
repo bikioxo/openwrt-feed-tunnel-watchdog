@@ -72,15 +72,15 @@ ls bin/packages/*/luci/luci-app-tunnel-watchdog_*   # 24.10 出 .ipk，25.12 出
 
 ```bash
 # OpenWrt 24.10 及更早
-opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.25-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-tunnel-watchdog_1.1.26-1_all.ipk
 
 # OpenWrt 25.12 起（apk）—— 自签包必须带 --allow-untrusted
-apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.25-r1.apk
+apk add --allow-untrusted /tmp/luci-app-tunnel-watchdog-1.1.26-r1.apk
 
 /etc/init.d/rpcd restart      # 让菜单/权限生效
 ```
 
-> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.25-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
+> 25.12 的产物名是 `<包名>-<版本>-r<release>.apk`（如 `...-1.1.26-r1.apk`），没有 `_all` 后缀，以 `ls` 看到的实际文件名为准。
 
 ### 方式 C：不想动源码树，用 feeds 挂外部目录
 
@@ -483,6 +483,20 @@ make menuconfig     # 同样在 LuCI → Applications 里勾 *
 | 合并 | 「最近检测时间」+「下次检测」并成「检测时间」一行：`2026-12-15 09:45:02 · 下次 10:15:02（约 3 分钟后）`。两个 span 各自更新，倒计时逻辑不变。 |
 | 版本 | 1.1.24 → 1.1.25：Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四个 path 四处对齐（视图改名的原因同前：`?v=` 取 LuCI 版本号，不改名浏览器会吃旧缓存）。 |
 | 自检 | `node --check` / `sh -n` 通过；Node 桩验证：状态表 14 个 tr = 6 可见行 + 折叠开关行 + 7 隐藏行，折叠项顺序正确；`updateState` 刷新速率（含无下行/旧后端兜底）与窗口文案；`toggleAdv` 展开后 7 行可见、链接文字与 `aria-expanded` 同步、再点收回；Chrome 无头截图目检默认态与展开态。 |
+
+---
+
+## 六之二十八、1.1.26 变更记录（删「判定逻辑」、夜间保护加总开关）
+
+| 类型 | 内容 |
+|---|---|
+| 删除 | 参数设置页底部的「判定逻辑」8 条说明整块移除（用户反馈：太长、平时用不到）。 |
+| 总开关 | 「夜间保护（窗口 / 抑制）」新增两个复选框：**启用免重启窗口**、**启用重启抑制**。取消勾选后，对应输入框立即变灰；保存时分别写成后端已支持的关闭值 `quiet_start=off` / `quiet_end=off` 与 `suppress_after=0` / `suppress_minutes=0`，**不新增配置项、后端不动**。 |
+| 回显 | 配置里已是 `off` / `0` 时，开关显示为未勾选、输入框灰掉并显示默认值（19:30 / 23:30 / 2 / 120）；重新勾上开关即可直接保存，不用重填。 |
+| 同步 | 「放弃修改」按已保存配置恢复两个开关与灰显状态；「填入默认值」把两个开关都置为开启。 |
+| 文案 | 4 个字段的说明去掉「填 off / 填 0 关闭」，改为指向各自的总开关。 |
+| 版本 | 1.1.25 → 1.1.26：Makefile / 后端 `VERSION` / 三个视图文件名 / `menu.d` 四处 path 对齐。 |
+| 自检 | `node --check`、`sh -n` 通过；Node 桩 6 个场景：默认开启、关窗口→`collect` 输出 off/off 且校验通过、关抑制→0/0、配置 off/0 回显为未勾选+灰显+默认值、重开→按默认值保存、放弃修改/填入默认值同步开关；Chrome 无头截图目检开/关两态。 |
 
 ---
 
