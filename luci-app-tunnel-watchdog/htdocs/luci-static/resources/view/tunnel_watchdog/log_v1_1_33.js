@@ -47,8 +47,6 @@ return view.extend({
 
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('h2', { 'name': 'content' }, '隧道守护 · 运行日志'),
-			E('div', { 'class': 'cbi-map-descr' },
-				'守护进程每轮检测、自动修复与判定结果都记在这里。日志位于 /tmp，重启路由器即清空；页面每 5 秒自动刷新。'),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'class': 'cbi-section-node' }, [
@@ -59,7 +57,11 @@ return view.extend({
 				])
 			]),
 
-			E('div', { 'class': 'cbi-page-actions' }, [
+			E('div', {
+				'class': 'cbi-page-actions',
+				'style': 'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap'
+			}, [
+				E('span', { 'style': 'font-size:12px;opacity:.68' }, '日志位于 /tmp，重启路由器即清空；每 5 秒自动刷新。'),
 				E('button', {
 					'class': 'btn cbi-button cbi-button-reset',
 					'click': ui.createHandlerFn(this, 'handleClear')

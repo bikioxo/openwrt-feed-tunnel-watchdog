@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.32';
+var VER    = '1.1.33';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -688,32 +688,13 @@ return view.extend({
 			cfgToggle.setAttribute('aria-expanded', show ? 'true' : 'false');
 		});
 
-		var actionRow = E('div', { 'style': 'padding:10px 12px;text-align:right;border-top:1px solid rgba(128,128,128,.12)' }, [
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(this, 'handleEnable')
-			}, '启用守护'),
-			' ',
-			E('button', {
-				'class': 'btn cbi-button cbi-button-apply',
-				'click': ui.createHandlerFn(this, 'handleCheck')
-			}, '立即检测'),
-			' ',
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(this, 'handleRestart')
-			}, '重启守护')
-		]);
-
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('style', {}, CSS),
 			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
-			E('div', { 'class': 'cbi-map-descr' },
-				'按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。'),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '实时状态'),
-				E('div', { 'class': 'cbi-section-node' }, [ statusTable, actionRow ])
+				E('div', { 'class': 'cbi-section-node' }, statusTable)
 			]),
 
 			E('div', { 'class': 'cbi-section' }, [
@@ -724,7 +705,24 @@ return view.extend({
 				])
 			]),
 
-			self.renderUpdate()
+			self.renderUpdate(),
+
+			E('div', { 'class': 'cbi-page-actions' }, [
+				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, 'handleEnable')
+				}, '启用守护'),
+				' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, 'handleCheck')
+				}, '立即检测'),
+				' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, 'handleRestart')
+				}, '重启守护')
+			])
 		]);
 
 		this.updateDom(st, running);

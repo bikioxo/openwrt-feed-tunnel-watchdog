@@ -9,7 +9,7 @@ var SECTION = 'settings';
 var CFGF   = '/etc/config/tunnel_watchdog';   // 直接写这个文件
 var REQ    = '/tmp/tunnel_watchdog.req';      // 通知守护进程重载参数
 var SCRIPT = '/usr/sbin/tunnel_watchdog';     // 仅用于读版本号，不执行
-var VER    = '1.1.32';                        // 本文件的版本（前端）
+var VER    = '1.1.33';                        // 本文件的版本（前端）
 
 var FIELDS = [
 	{
@@ -599,11 +599,9 @@ return view.extend({
 		});
 
 		var body = el('div', { 'class': 'cbi-map' }, [
-			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
-			el('div', { 'class': 'cbi-map-descr' }, [
-				'修改后点击「保存并应用」即时生效（',
-				versionNode(),
-				'）。'
+			el('h2', { 'name': 'content' }, [
+				'隧道守护 · 参数设置 ',
+				el('small', { 'style': 'font-size:13px;font-weight:400;opacity:.65;margin-left:8px' }, versionNode())
 			]),
 
 			this.value('enabled', '1') === '1' ? '' : el('div', {
