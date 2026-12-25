@@ -218,9 +218,12 @@ iperf_exec() {
 }
 
 # 输出 "速率 重传数"（重传不可得时为 -）
+# 失败时把简要 stderr 原因写入全局 I_ERR_MSG，供日志定位 busy / refused / timeout
+I_ERR_MSG=''
 iperf_rate() {
-	local extra rate num unit retr
+	local extra rate num unit retr err_line
 	extra=${1:-}
+	I_ERR_MSG=''
 	command -v iperf3 >/dev/null 2>&1 || { echo '-2 -'; return; }
 
 	I_ERR=$(mktemp)
@@ -231,13 +234,23 @@ iperf_rate() {
 	fi
 
 	# 124 = 被 timeout 杀掉：对端无响应 / 隧道黑洞，和「连不上」分开记
-	if [ "$I_RC" = 124 ]; then rm -f "$I_ERR"; echo '-3 -'; return; fi
+	if [ "$I_RC" = 124 ]; then
+		err_line=$(grep -v '^[[:space:]]*$' "$I_ERR" 2>/dev/null | tail -n 1)
+		[ -n "$err_line" ] && I_ERR_MSG=$(clean_msg "$err_line")
+		rm -f "$I_ERR"; echo '-3 -'; return
+	fi
 
 	# 连不上：iperf3 自己报错，且没有任何速率输出
 	if [ "$I_RC" -ne 0 ] && ! printf '%s' "$I_OUT" | grep -q 'bits/sec'; then
+		err_line=$(grep -v '^[[:space:]]*$' "$I_ERR" 2>/dev/null | tail -n 1)
+		[ -n "$err_line" ] && I_ERR_MSG=$(clean_msg "$err_line")
 		rm -f "$I_ERR"; echo '-1 -'; return
 	fi
-	[ -n "$I_OUT" ] || { rm -f "$I_ERR"; echo '-1 -'; return; }
+	[ -n "$I_OUT" ] || {
+		err_line=$(grep -v '^[[:space:]]*$' "$I_ERR" 2>/dev/null | tail -n 1)
+		[ -n "$err_line" ] && I_ERR_MSG=$(clean_msg "$err_line")
+		rm -f "$I_ERR"; echo '-1 -'; return
+	}
 	rm -f "$I_ERR"
 
 	# 多流时取 [SUM] 汇总行；单流/老版本退回任意 receiver 行
@@ -315,6 +328,33 @@ measure_loss() {
 	fi
 	n=$(printf '%s' "$p" | sed -n 's/.*, \([0-9][0-9]*\)% packet loss.*/\1/p' | head -n 1)
 	printf '%s' "$n"
+}
+
+# 直接探测对端隧道 IP（区别于 ping_ip）：判断「对端离线」还是「仅 iperf3 端口异常/被占」
+# 返回 0=可达 1=不可达
+ping_peer() {
+	local p
+	if command -v timeout >/dev/null 2>&1; then
+		p=$(timeout 8 ping -c 3 -W 2 -q "$PEER_IP" 2>/dev/null)
+	else
+		p=$(ping -c 3 -W 2 -q "$PEER_IP" 2>/dev/null)
+	fi
+	printf '%s' "$p" | grep -q 'min/avg/max'
+}
+
+# 采集 EasyTier 对端链路摘要（如 p2p/relay、延迟），仅在安装了 easytier-cli 时调用
+easytier_peer_info() {
+	command -v easytier-cli >/dev/null 2>&1 || return 0
+	local out line
+	if command -v timeout >/dev/null 2>&1; then
+		out=$(timeout 5 easytier-cli peer 2>/dev/null)
+	else
+		out=$(easytier-cli peer 2>/dev/null)
+	fi
+	[ -n "$out" ] || return 0
+	line=$(printf '%s\n' "$out" | grep -F "$PEER_IP" | head -n 1 | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
+	[ -n "$line" ] && printf '%s' "$(clean_msg "$line" | cut -c1-120)"
+	return 0
 }
 
 # ---------- 正常基线 ----------
@@ -403,34 +443,25 @@ quiet_state() {
 }
 
 # ---------- 单次采样 ----------
-# 结果放全局：S_KIND（ok|slow|rtt|conn|timeout|no_tool）/ S_SPEED / S_RTT / S_LOSS
-# 一次采样要 ~10~30 秒（测速 + 复测 + RTT + 丢包），只在 run_check 里调用。
+# 结果放全局：S_KIND（ok|slow|rtt|conn|timeout|no_tool）/ S_SPEED / S_RTT / S_LOSS / S_ERR
+# 去掉原地重复测速：复测确认统一交给外层 engage（默认 2 次、间隔 10s），
+# 减少对端单连接 iperf3 冲突并把单轮检测/重试耗时减半。
 sample_once() {
-	local s s2 k2 r2
-	S_KIND=''; S_SPEED=''; S_RTT=''; S_LOSS=''; S_RETR=''; S_REV=''
+	local s
+	S_KIND=''; S_SPEED=''; S_RTT=''; S_LOSS=''; S_RETR=''; S_REV=''; S_ERR=''
 
 	# iperf_rate 输出「速率 重传」，这里拆开：速率参与判定，重传只做证据
 	s=$(iperf_rate)
 	S_SPEED=${s%% *}
 	S_RETR=${s#* }
 	[ -n "$S_RETR" ] || S_RETR='-'
+	S_ERR=$I_ERR_MSG
 
 	case "$S_SPEED" in
 		-2) S_KIND=no_tool; S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 		-1) S_KIND=conn;    S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 		-3) S_KIND=timeout; S_SPEED='-'; S_RTT=$(measure_rtt); S_LOSS=''; return ;;
 	esac
-
-	# 达标即不复测（正常路径少跑一次 iperf3，流量减半）；低于阈值才复测取较优值
-	if lt "$S_SPEED" "$THRESHOLD"; then
-		s2=$(iperf_rate)
-		k2=${s2%% *}
-		r2=${s2#* }
-		case "$k2" in
-			-1|-2|-3) ;;
-			*) if gt "$k2" "$S_SPEED"; then S_SPEED=$k2; [ -n "$r2" ] && S_RETR=$r2; fi ;;
-		esac
-	fi
 
 	S_RTT=$(measure_rtt)
 	S_LOSS=$(measure_loss)
@@ -443,18 +474,25 @@ sample_once() {
 
 # 把一次采样「为什么判定劣化」写成一句话，直接进日志
 reason_txt() {
+	local detail=''
+	[ -n "${S_ERR:-}" ] && detail="（${S_ERR}）"
 	case "$S_KIND" in
-		conn)    printf 'iperf3 连不上对端 %s:%s' "$PEER_IP" "$PORT" ;;
-		timeout) printf 'iperf3 无响应（超时）' ;;
+		conn)    printf 'iperf3 连不上对端 %s:%s%s' "$PEER_IP" "$PORT" "$detail" ;;
+		timeout) printf 'iperf3 无响应（超时）%s' "$detail" ;;
 		slow)    printf '速率 %s Mbps < 阈值 %s Mbps' "$S_SPEED" "$THRESHOLD" ;;
 		rtt)     printf 'RTT %sms > %sms' "$S_RTT" "$RTT_MAX" ;;
 		*)       printf '%s' "$S_KIND" ;;
 	esac
 }
 
-# 重传只在真有重传时才进日志，正常的日子不刷噪音
+# 重传只在真有重传时才进 OK 日志，正常的日子不刷噪音
 retr_txt() {
 	case "${S_RETR:-}" in ''|'-'|0) printf '' ;; *) printf '  重传 %s' "$S_RETR" ;; esac
+}
+
+# 劣化/失败日志始终打印重传数（含 0 和 -），区分「0 重传」与「未取到」
+retr_always_txt() {
+	case "${S_RETR:-}" in ''|'-') printf '  重传 -' ;; *) printf '  重传 %s' "$S_RETR" ;; esac
 }
 
 # ---------- 重启目标服务 ----------
@@ -629,9 +667,17 @@ run_check() {
 	# ---- 采样：坏样本 10 秒后复测，连续 ENGAGE 次才认定劣化 ----
 	# 以前一次坏样本就直接开打 ATTEMPTS 次重启；隧道里 TCP 测速本来就抖，
 	# 一次抖动换来 5 次断流，代价远大于收益。
-	local tries svc_fixed
+	local tries svc_fixed conn_timeout_cnt seen_degraded
+	local last_bad_kind last_bad_speed last_bad_rtt last_bad_loss last_bad_retr et_info
 	tries=0
 	svc_fixed=0
+	conn_timeout_cnt=0
+	seen_degraded=0
+	last_bad_kind=''
+	last_bad_speed='-'
+	last_bad_rtt='-'
+	last_bad_loss='-'
+	last_bad_retr='-'
 	while :; do
 		sample_once
 		# 丢包率 / 重传数是「为什么劣化」的证词：测出来就带上，测不出沿用上一次
@@ -660,6 +706,16 @@ run_check() {
 				unlock
 				return 0
 				;;
+			conn|timeout)
+				;;
+			slow|rtt)
+				seen_degraded=1
+				last_bad_kind=$S_KIND
+				last_bad_speed=$S_SPEED
+				last_bad_rtt=$S_RTT
+				last_bad_loss=$S_LOSS
+				last_bad_retr=$S_RETR
+				;;
 		esac
 
 		# 连不上但对端没关机，可能是本端服务挂了：拉起一次不算劣化
@@ -671,6 +727,9 @@ run_check() {
 			restart_target && continue
 		fi
 
+		case "$S_KIND" in
+			conn|timeout) conn_timeout_cnt=$(( conn_timeout_cnt + 1 )) ;;
+		esac
 		tries=$((tries + 1))
 		G_BAD=$tries
 		log "第 ${tries}/${ENGAGE} 次采样劣化：$(reason_txt)"
@@ -680,16 +739,29 @@ run_check() {
 		sleep 10
 	done
 
-	# ---- 连不上：判为对端不可达，本轮不动服务 ----
-	case "$S_KIND" in
-		conn|timeout)
-			log "连续 ${tries} 次连不上对端 ${PEER_IP}:${PORT}，判为对端不可达，本轮不重启"
+	# ---- 连续全部 conn/timeout 时再 ping PEER_IP 区分「对端离线」与「仅 iperf3 异常」 ----
+	if [ "$conn_timeout_cnt" -ge "$tries" ]; then
+		if ping_peer; then
+			log "连续 ${tries} 次 iperf3 失败，但 ping 对端 ${PEER_IP} 可达（RTT ${S_RTT}ms）→ 判为隧道/iperf3 异常，继续走修复流程"
+		else
+			log "连续 ${tries} 次连不上对端 ${PEER_IP}:${PORT} 且 ping ${PEER_IP} 不通（RTT ${S_RTT}ms），判为对端不可达，本轮不重启"
 			G_QUIET=0
-			set_status unreachable "-" "$S_RTT" "对端 ${PEER_IP}:${PORT} 连不上（已复测 ${tries} 次）"
+			set_status unreachable "-" "$S_RTT" "对端 ${PEER_IP}:${PORT} 不可达（已复测 ${tries} 次，ping 不通）"
 			unlock
 			return 0
-			;;
-	esac
+		fi
+	elif [ "$seen_degraded" = "1" ]; then
+		case "$S_KIND" in
+			conn|timeout)
+				log "前序采样已劣化（${last_bad_kind}：速率 ${last_bad_speed} Mbps / RTT ${last_bad_rtt}ms），末次采样超时/断连，不误判为对端离线 → 继续走修复流程"
+				S_KIND=$last_bad_kind
+				S_SPEED=$last_bad_speed
+				S_RTT=$last_bad_rtt
+				S_LOSS=$last_bad_loss
+				S_RETR=$last_bad_retr
+				;;
+		esac
+	fi
 
 	G_RETR=$S_RETR
 
@@ -697,16 +769,21 @@ run_check() {
 	# 上行慢、下行快 → 卡在本端上行（家宽晚高峰上行拥塞最常见）；
 	# 上下行一起慢 → 整条路径或隧道本身，跟本端服务无关。
 	if [ "${REV_CHECK:-1}" = "1" ] && [ "$S_KIND" = "slow" ]; then
+		sleep 2   # 留出对端 iperf3 释放上一条连接的缓冲
 		S_REV=$(measure_rev)
 		G_REV=$S_REV
 		log "反向测速：下行 ${S_REV} Mbps（上行 ${S_SPEED} Mbps）"
 	fi
+	[ -n "$S_REV" ] || S_REV='-'
+
+	et_info=$(easytier_peer_info)
+	[ -n "$et_info" ] && log "EasyTier 对端链路：${et_info}"
 
 	# ---- 只记录不动手：重启抑制 / 免重启窗口 ----
 	# 两种原因的处置完全一样：测速、记录、不动服务。
 	if [ "$MUTE_ACTIVE" = "1" ]; then
 		G_QUIET=0
-		log "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟）：本轮劣化只记录（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%）"
+		log "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟）：本轮劣化只记录（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%$(retr_always_txt)）"
 		# 1.1.27：抑制与窗口共用 quiet 会让状态行都显示「夜间劣化·未重启」，
 		# 分不清是哪个在拦。抑制单独用 muted，前端有对应文案。
 		set_status muted "$S_SPEED" "$S_RTT" "重启抑制中（剩余 $(( MUTE_REMAIN / 60 )) 分钟），劣化仅记录"
@@ -716,7 +793,7 @@ run_check() {
 
 	if quiet_state; then
 		G_QUIET=1
-		log "免重启窗口 ${QS}-${QE}：本轮劣化只记录，不重启隧道服务（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%）"
+		log "免重启窗口 ${QS}-${QE}：本轮劣化只记录，不重启隧道服务（上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps / 丢包 ${S_LOSS}%$(retr_always_txt)）"
 		set_status quiet "$S_SPEED" "$S_RTT" "免重启窗口 ${QS}-${QE} 内劣化，仅记录不重启"
 		unlock
 		return 0
@@ -724,7 +801,7 @@ run_check() {
 	G_QUIET=0
 
 	# ---- 劣化，连环重试 ----
-	log "劣化  上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_txt)（阈值 ${THRESHOLD} / 基线 ${BASE_MED} / 恢复线 ${RECOVER_LINE} Mbps）→ 进入自动重试修复流程"
+	log "劣化  上行 ${S_SPEED} Mbps / 下行 ${S_REV} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_always_txt)（阈值 ${THRESHOLD} / 基线 ${BASE_MED} / 恢复线 ${RECOVER_LINE} Mbps）→ 进入自动重试修复流程"
 	local attempt recovered speed rtt
 	attempt=1
 	recovered=0
@@ -773,6 +850,8 @@ run_check() {
 				baseline_add "$S_SPEED"
 				G_BASE=$(baseline_median)
 				log "第 ${attempt} 次重启后成功恢复：${S_SPEED} Mbps  RTT ${S_RTT}ms  丢包 ${S_LOSS}%$(retr_txt)（恢复线 ${RECOVER_LINE}）"
+				et_info=$(easytier_peer_info)
+				[ -n "$et_info" ] && log "EasyTier 对端链路：${et_info}"
 				set_status recovered "$S_SPEED" "$S_RTT" "第 ${attempt} 次重启后恢复到 ${S_SPEED} Mbps"
 				recovered=1
 				break
@@ -781,14 +860,18 @@ run_check() {
 			# 所以停手，但如实标成「弱恢复」而不是「已恢复」。
 			speed=$S_SPEED
 			rtt=$S_RTT
-			log "第 ${attempt} 次重启后弱恢复：${S_SPEED} Mbps（阈值 ${THRESHOLD}，恢复线 ${RECOVER_LINE}）→ 停止本轮重启"
+			log "第 ${attempt} 次重启后弱恢复：${S_SPEED} Mbps（阈值 ${THRESHOLD}，恢复线 ${RECOVER_LINE}$(retr_always_txt)）→ 停止本轮重启"
 			recovered=2
 			break
 		fi
 
 		case "$S_KIND" in
 			conn|timeout)
-				log "第 ${attempt} 次重启后仍连不上对端，停止本轮修复"
+				if ping_peer; then
+					log "第 ${attempt} 次重启后 iperf3 失败（$(reason_txt)），但 ping ${PEER_IP} 可达（RTT ${S_RTT}ms），停止本轮修复"
+				else
+					log "第 ${attempt} 次重启后仍连不上对端（$(reason_txt)，ping ${PEER_IP} 不通，RTT ${S_RTT}ms），停止本轮修复"
+				fi
 				set_status unreachable "-" "$S_RTT" "重启后仍连不上对端，下轮再试"
 				unlock
 				return 1
@@ -798,7 +881,7 @@ run_check() {
 		speed=$S_SPEED
 		rtt=$S_RTT
 		G_BAD=$(( G_BAD + 1 ))
-		log "第 ${attempt} 次重启后仍劣化：${speed} Mbps（RTT ${rtt}ms，丢包 ${G_LOSS}%$(retr_txt)）"
+		log "第 ${attempt} 次重启后仍劣化：${speed} Mbps（RTT ${rtt}ms，丢包 ${G_LOSS}%$(retr_always_txt)）"
 		attempt=$((attempt + 1))
 		if [ "$attempt" -le "$ATTEMPTS" ]; then
 			log "等待 10 秒后进行下一次重启..."
