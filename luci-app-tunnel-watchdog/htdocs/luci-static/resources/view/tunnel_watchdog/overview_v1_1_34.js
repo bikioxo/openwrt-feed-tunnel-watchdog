@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.33';
+var VER    = '1.1.34';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -349,20 +349,25 @@ return view.extend({
 		return Promise.resolve();
 	},
 
-	renderUpdate: function() {
+	renderHeaderUpdate: function() {
 		var self = this;
-		var bCheck = E('button', {
-			'type': 'button', 'class': 'btn cbi-button cbi-button-action'
+		var bCheck = E('a', {
+			'id': 'tw-upd-check',
+			'href': '#',
+			'role': 'button',
+			'style': 'color:var(--primary-color,#3b82f6);text-decoration:none;cursor:pointer;white-space:nowrap'
 		}, '检查更新');
 		var bUpd = E('button', {
-			'type': 'button', 'class': 'btn cbi-button cbi-button-apply'
+			'id': 'tw-upd-btn',
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-apply',
+			'style': 'display:none;padding:2px 10px;font-size:12px;line-height:1.5;min-height:0'
 		}, '立即更新');
-
-		bUpd.disabled = true;
-		bUpd.style.opacity = '0.5';
 
 		bCheck.addEventListener('click', function(ev) {
 			ev.preventDefault();
+			if (bCheck.getAttribute('data-busy') === '1')
+				return;
 			self.doCheck(bCheck, bUpd);
 		});
 
@@ -371,48 +376,36 @@ return view.extend({
 			self.doApply(bUpd, bCheck);
 		});
 
-		// 与「当前参数」同一套 table / th / td 结构。
-		// 注意别给 td 加 display:flex —— 那会让它不再是表格单元格，
-		// 整行宽度塌掉，按钮就跑到左边、跟上面几行的值对不齐了。
-		function urow(label, id, content) {
-			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'th', 'width': '34%' }, label),
-				E('td', { 'class': 'td', 'id': id }, content)
-			]);
-		}
-
-		return E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, '插件更新'),
-			E('div', { 'class': 'cbi-section-node' }, [
-				E('table', { 'class': 'table' }, [
-					urow('版本', null, E('span', {}, [
-						versionNode(),
-						' · GitHub 最新：',
-						E('span', { 'id': 'tw-upd-remote' }, '尚未检查')
-					])),
-					urow('操作', null, E('span', { 'class': 'tw-btn-row' }, [ bCheck, ' ', bUpd ]))
-				]),
-				E('pre', {
-					'id': 'tw-upd-log',
-					'style': 'display:none;margin:0;padding:8px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
-				}, '')
-			])
+		return E('span', {
+			'style': 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:400'
+		}, [
+			E('span', { 'style': 'opacity:.72' }, versionNode()),
+			E('span', { 'style': 'opacity:.45' }, '·'),
+			bCheck,
+			E('span', { 'id': 'tw-upd-remote', 'style': 'opacity:.72;display:none' }, ''),
+			bUpd
 		]);
 	},
 
 	// 只查版本，不动任何文件
 	doCheck: function(bCheck, bUpd) {
 		UPDLOG.length = 0;
-		bCheck.disabled = true;
-		setText('tw-upd-remote', '检查中…');
+		bCheck.setAttribute('data-busy', '1');
+		bCheck.style.opacity = '0.5';
+		bCheck.textContent = '检查中…';
+		bUpd.style.display = 'none';
+		var rem = document.getElementById('tw-upd-remote');
+		if (rem) { rem.style.display = 'none'; rem.textContent = ''; }
 		updSay('① 正在访问 GitHub（依次尝试 5 个镜像，最多 30 秒）…');
 
 		guard(fs.exec(UPD, [ 'check' ]), 30000).then(function(r) {
-			bCheck.disabled = false;
+			bCheck.setAttribute('data-busy', '0');
+			bCheck.style.opacity = '';
+			bCheck.textContent = '检查更新';
 
 			if (r.code === -2) {
 				updSay('! 30 秒无响应：路由器出网很慢或被拦截，可稍后重试');
-				setText('tw-upd-remote', '检查超时');
+				if (rem) { rem.style.display = ''; rem.textContent = '检查超时'; }
 				return;
 			}
 
@@ -425,22 +418,22 @@ return view.extend({
 			if (!j || !j.ok) {
 				var why = (j && j.error) || (String(r.stderr || '').trim()) || '返回内容无法解析';
 				updSay('✗ ' + why);
-				setText('tw-upd-remote', '检查失败');
-				// 检查结果只写在本区块的日志里，不在页面顶部弹通知
+				if (rem) { rem.style.display = ''; rem.textContent = '检查失败'; }
 				return;
 			}
 
-			setText('tw-upd-remote', 'v' + j.remote);
-
 			if (j.newer) {
-				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「立即更新」');
+				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「更新到 v' + j.remote + '」');
+				bUpd.textContent = '更新到 v' + j.remote;
 				bUpd.disabled = false;
 				bUpd.style.opacity = '';
+				bUpd.style.display = '';
+				if (rem) { rem.style.display = 'none'; }
 			}
 			else {
 				updSay('② 已是最新（本机 v' + j.local + '）');
-				bUpd.disabled = true;
-				bUpd.style.opacity = '0.5';
+				bUpd.style.display = 'none';
+				if (rem) { rem.style.display = ''; rem.textContent = '已是最新'; }
 			}
 		});
 	},
@@ -660,7 +653,7 @@ return view.extend({
 		var durt = uci.get('tunnel_watchdog', 'settings', 'duration') || '8';
 		var rpct = uci.get('tunnel_watchdog', 'settings', 'recover_pct') || '130';
 
-		var cfgTable = E('table', { 'class': 'table', 'id': 'tw-cfg-table', 'style': 'display:none' }, [
+		var cfgTable = E('table', { 'class': 'table', 'id': 'tw-cfg-table' }, [
 			row('对端测速地址', 'tw-peer', peer),
 			row('延迟探测目标', 'tw-ping', ping),
 			row('判定阈值', 'tw-th',
@@ -672,25 +665,19 @@ return view.extend({
 				'阈值 × ' + rpct + '%（且不低于基线一半），重启后过了这条线才算真恢复')
 		]);
 
-		var cfgToggle = E('a', {
-			'id': 'tw-cfg-toggle',
-			'href': '#',
-			'role': 'button',
-			'aria-expanded': 'false',
-			'style': 'display:inline-block;padding:6px 12px;color:inherit;opacity:.72;font-size:.9em;text-decoration:none;cursor:pointer'
-		}, '显示当前参数（5 项）▾');
-
-		cfgToggle.addEventListener('click', function(ev) {
-			ev.preventDefault();
-			var show = (cfgTable.style.display === 'none');
-			cfgTable.style.display = show ? '' : 'none';
-			cfgToggle.textContent = show ? '收起当前参数 ▴' : '显示当前参数（5 项）▾';
-			cfgToggle.setAttribute('aria-expanded', show ? 'true' : 'false');
-		});
-
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('style', {}, CSS),
-			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
+			E('h2', {
+				'name': 'content',
+				'style': 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px'
+			}, [
+				E('span', {}, 'EasyTier 隧道守护'),
+				self.renderHeaderUpdate()
+			]),
+			E('pre', {
+				'id': 'tw-upd-log',
+				'style': 'display:none;margin:0 0 12px 0;padding:8px 12px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;border-radius:6px;background:rgba(128,128,128,.06)'
+			}, ''),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '实时状态'),
@@ -699,13 +686,8 @@ return view.extend({
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '当前参数'),
-				E('div', { 'class': 'cbi-section-node' }, [
-					E('div', { 'class': 'tw-more', 'style': 'text-align:center' }, cfgToggle),
-					cfgTable
-				])
+				E('div', { 'class': 'cbi-section-node' }, cfgTable)
 			]),
-
-			self.renderUpdate(),
 
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', {
