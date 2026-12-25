@@ -9,41 +9,25 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.30';
+var VER    = '1.1.31';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
 // 每个状态只给一个 RGB 三元组，圆点与呼吸光圈都是同一个颜色的不同透明度。
 var CSS = [
-	'.tw-dot{--tw-rgb:100,116,139;display:inline-block;width:8px;height:8px;margin-right:.5em;' +
-	'vertical-align:0;border-radius:50%;background:rgb(var(--tw-rgb));' +
-	'box-shadow:0 0 0 3px rgba(var(--tw-rgb),.18)}',
+	'.tw-dot{--tw-rgb:100,116,139;display:inline-block;width:7px;height:7px;margin-right:.55em;' +
+	'vertical-align:1px;border-radius:50%;background:rgb(var(--tw-rgb));' +
+	'box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}',
 	'.tw-dot.success{--tw-rgb:34,197,94}',
 	'.tw-dot.warning{--tw-rgb:245,158,11}',
 	'.tw-dot.error{--tw-rgb:239,68,68}',
 	'.tw-dot.notice{--tw-rgb:100,116,139}',
 	'.tw-dot.busy{animation:tw-breathe 1.8s ease-in-out infinite}',
-	'@keyframes tw-breathe{0%,100%{box-shadow:0 0 0 3px rgba(var(--tw-rgb),.18)}' +
+	'@keyframes tw-breathe{0%,100%{box-shadow:0 0 0 3px rgba(var(--tw-rgb),.16)}' +
 	'50%{box-shadow:0 0 0 7px rgba(var(--tw-rgb),0)}}',
-	'.tw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:0 0 12px 0}',
-	'.tw-card{padding:14px 16px;border-radius:8px;border:1px solid rgba(128,128,128,.18);background:rgba(128,128,128,.03)}',
-	'.tw-card-label{font-size:12px;opacity:.68;margin-bottom:6px}',
-	'.tw-card-val{font-size:18px;font-weight:600;line-height:1.3;display:flex;align-items:center;flex-wrap:wrap;gap:4px}',
-	'.tw-card-sub{font-size:12px;opacity:.68;margin-top:4px;min-height:1.2em}',
-	'.tw-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:8px;border:1px solid rgba(128,128,128,.18);background:rgba(128,128,128,.03);margin:0 0 12px 0}',
-	'.tw-bar-meta{font-size:13px;line-height:1.6}',
-	'.tw-bar-sub{font-size:12px;opacity:.68}',
-	'.tw-bar-btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
-	'.tw-toggles{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:4px 0 8px 2px}',
-	'.tw-toggles a{color:inherit;opacity:.75;font-size:13px;text-decoration:none;cursor:pointer}',
-	'.tw-toggles a:hover{opacity:1;text-decoration:underline}',
-	'.tw-kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 20px;padding:12px 16px;border-radius:8px;border:1px solid rgba(128,128,128,.16);background:rgba(128,128,128,.02);margin:0 0 12px 0}',
-	'.tw-kv{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:3px 0;border-bottom:1px dashed rgba(128,128,128,.14)}',
-	'.tw-kv-k{opacity:.68;white-space:nowrap}',
-	'.tw-kv-v{text-align:right;font-weight:500;word-break:break-word}',
-	'.tw-upd-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-radius:8px;border:1px solid rgba(128,128,128,.16);background:rgba(128,128,128,.02);font-size:13px;margin-top:4px}',
-	'.tw-upd-meta{display:flex;flex-wrap:wrap;gap:14px;align-items:center;opacity:.85}',
-	'.tw-upd-log{margin:6px 0 0 0;padding:8px 10px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;border-radius:6px;background:rgba(128,128,128,.06)}'
+	// 1.1.25：折叠区开关做成不抢眼的文字链接
+	'.tw-more a{color:inherit;opacity:.72;font-size:.9em;text-decoration:none;cursor:pointer}' +
+	'.tw-more a:hover{opacity:1;text-decoration:underline}'
 ].join('\n');
 
 var STATE = {
@@ -309,30 +293,25 @@ return view.extend({
 		return E([]);
 	},
 
-	// 诊断信息 / 当前参数折叠切换，只切 display，不重建 DOM
-	togglePanel: function(ev, panelId, linkId, showLabel, hideLabel) {
+	// 1.1.25：实时状态里诊断行的展开/收起。只切 display，不重建 DOM，
+	// 隐藏行上的 setText 仍照常工作，展开后拿到的就是最新值。
+	toggleAdv: function(ev) {
 		if (ev && ev.preventDefault)
 			ev.preventDefault();
 
-		var p = document.getElementById(panelId);
-		var a = document.getElementById(linkId);
-		if (!p)
-			return;
+		var rows = this._adv || [];
+		var hidden = rows.length > 0 && rows[0].style.display === 'none';
 
-		var show = (p.style.display === 'none');
-		p.style.display = show ? '' : 'none';
+		rows.forEach(function(r) { r.style.display = hidden ? '' : 'none'; });
+
+		var a = document.getElementById('tw-adv-toggle');
+
 		if (a) {
-			a.textContent = show ? hideLabel : showLabel;
-			a.setAttribute('aria-expanded', show ? 'true' : 'false');
+			a.textContent = hidden
+				? '收起诊断信息 ▴'
+				: '显示诊断信息（' + rows.length + ' 项）▾';
+			a.setAttribute('aria-expanded', hidden ? 'true' : 'false');
 		}
-	},
-
-	toggleAdv: function(ev) {
-		this.togglePanel(ev, 'tw-adv-panel', 'tw-adv-toggle', '诊断信息（7 项）▾', '收起诊断信息 ▴');
-	},
-
-	toggleCfg: function(ev) {
-		this.togglePanel(ev, 'tw-cfg-panel', 'tw-cfg-toggle', '当前参数 ▾', '收起参数 ▴');
 	},
 
 	load: function() {
@@ -392,20 +371,32 @@ return view.extend({
 			self.doApply(bUpd, bCheck);
 		});
 
-		return E('div', {}, [
-			E('div', { 'class': 'tw-upd-bar' }, [
-				E('div', { 'class': 'tw-upd-meta' }, [
-					E('span', {}, versionNode()),
-					E('span', { 'style': 'opacity:.5' }, '·'),
-					E('span', {}, [ 'GitHub 最新：', E('span', { 'id': 'tw-upd-remote' }, '尚未检查') ])
+		// 与「当前参数」同一套 table / th / td 结构。
+		// 注意别给 td 加 display:flex —— 那会让它不再是表格单元格，
+		// 整行宽度塌掉，按钮就跑到左边、跟上面几行的值对不齐了。
+		function urow(label, id, content) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, label),
+				E('td', { 'class': 'td', 'id': id }, content)
+			]);
+		}
+
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, '插件更新'),
+			E('div', { 'class': 'cbi-section-node' }, [
+				E('table', { 'class': 'table' }, [
+					urow('版本', null, E('span', {}, [
+						versionNode(),
+						' · GitHub 最新：',
+						E('span', { 'id': 'tw-upd-remote' }, '尚未检查')
+					])),
+					urow('操作', null, E('span', { 'class': 'tw-btn-row' }, [ bCheck, ' ', bUpd ]))
 				]),
-				E('div', { 'class': 'tw-bar-btns' }, [ bCheck, bUpd ])
-			]),
-			E('pre', {
-				'id': 'tw-upd-log',
-				'class': 'tw-upd-log',
-				'style': 'display:none'
-			}, '')
+				E('pre', {
+					'id': 'tw-upd-log',
+					'style': 'display:none;margin:0;padding:8px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
+				}, '')
+			])
 		]);
 	},
 
@@ -584,112 +575,155 @@ return view.extend({
 
 		this._enabled = (en == null || en === '') ? true : (en === '1');
 
-		function kv(label, id, initial) {
-			return E('div', { 'class': 'tw-kv' }, [
-				E('span', { 'class': 'tw-kv-k' }, label),
-				E('span', { 'class': 'tw-kv-v', 'id': id }, initial == null ? '—' : initial)
+		function row(label, id, initial) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, label),
+				E('td', { 'class': 'td', 'id': id }, initial == null ? '—' : initial)
 			]);
 		}
 
-		function card(label, id, initial, subId, subInitial) {
-			return E('div', { 'class': 'tw-card' }, [
-				E('div', { 'class': 'tw-card-label' }, label),
-				E('div', { 'class': 'tw-card-val', 'id': id }, initial == null ? '—' : initial),
-				subId ? E('div', { 'class': 'tw-card-sub', 'id': subId }, subInitial || '') : ''
-			]);
-		}
-
+		// 「链路状态」是表的第一行：小圆点 + 状态文字，不再用整条横幅。
+		// 渲染阶段 DOM 还没挂载，初始值必须直接写进单元格。
 		var bi = stateInfo(st, running, this._enabled);
-		var stateCard = E('div', { 'class': 'tw-card' }, [
-			E('div', { 'class': 'tw-card-label' }, '链路状态'),
-			E('div', { 'class': 'tw-card-val', 'id': 'tw-state' }, [
-				E('span', { 'class': 'tw-dot ' + bi.cls + (running && isBusy(st) ? ' busy' : '') }),
-				E('span', { 'class': 'tw-state-text' }, bi.txt)
-			])
+		var stateCell = E('td', { 'class': 'td', 'id': 'tw-state' }, [
+			E('span', { 'class': 'tw-dot ' + bi.cls + (running && isBusy(st) ? ' busy' : '') }),
+			E('span', { 'class': 'tw-state-text' }, bi.txt)
 		]);
 
-		var revTxt = numOrDash(st.rev, ' Mbps');
-		var kpiGrid = E('div', { 'class': 'tw-grid' }, [
-			stateCard,
-			card('当前速率（上行）', 'tw-speed', numOrDash(st.speed, ' Mbps'),
-				'tw-speed-rev', revTxt === '—' ? '' : '最近下行 ' + revTxt),
-			card('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
-			card('隧道丢包', 'tw-loss', fmtLoss(st.loss))
+		// 1.1.25：实时状态只留「一眼要看」的 5 行，诊断用的 7 项收进折叠区。
+		// 前两个版本（1.1.22 / 1.1.23）一路加行加到 15 行，信息过载，
+		// 平时态用户只需要：链路是否正常、快不快、稳不稳、什么时候查过。
+		//
+		// 检测时间把「最近一次 + 下次」并成一行（两个 span 各自更新，
+		// 这样 updateState / updateRuntime 不用改）。
+		var timeCell = E('td', { 'class': 'td' }, [
+			E('span', { 'id': 'tw-time' }, fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
+			' · 下次 ',
+			E('span', { 'id': 'tw-next' }, fmtNext(st.next, running))
 		]);
 
-		var infoBar = E('div', { 'class': 'tw-bar' }, [
-			E('div', { 'class': 'tw-bar-meta' }, [
-				E('div', { 'id': 'tw-msg' }, st.msg || '—'),
-				E('div', { 'class': 'tw-bar-sub' }, [
-					'最近检测 ',
-					E('span', { 'id': 'tw-time' }, fmtTime(st.check_ts != null ? st.check_ts : st.ts)),
-					' · 下次 ',
-					E('span', { 'id': 'tw-next' }, fmtNext(st.next, running))
-				])
-			]),
-			E('div', { 'class': 'tw-bar-btns' }, [
-				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
-					'click': ui.createHandlerFn(this, 'handleEnable')
-				}, '启用守护'),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, 'handleCheck')
-				}, '立即检测'),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
-					'click': ui.createHandlerFn(this, 'handleRestart')
-				}, '重启守护')
-			])
-		]);
+		// 折叠区的行：默认隐藏，点表格底部的链接展开。
+		// 轮询只 setText 不重绘表格，所以展开后不会被 3 秒一轮的刷新弹回。
+		var advRows = [];
+
+		function advRow(label, id, initial) {
+			var r = row(label, id, initial);
+			r.style.display = 'none';
+			advRows.push(r);
+			return r;
+		}
+
+		this._adv = advRows;
 
 		var runText = running
-			? (st.state === 'idle' ? '运行中（待机）' : '运行中（procd）')
+			? (st.state === 'idle' ? '运行中（待机，已停用检测）' : '运行中（procd 托管）')
 			: '未运行';
 
-		var advPanel = E('div', { 'id': 'tw-adv-panel', 'class': 'tw-kv-grid', 'style': 'display:none' }, [
-			kv('守护进程', 'tw-run', runText),
-			kv('TCP 重传', 'tw-retr', fmtRetr(st.retr)),
-			kv('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
-			kv('正常基线', 'tw-base', fmtBase(st.base)),
-			kv('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
-			kv('重启抑制', 'tw-mute', fmtMute(st.mute_end, st.mute)),
-			kv('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool))
-		]);
+		var advBody = [
+			advRow('守护进程', 'tw-run', runText),
+			advRow('TCP 重传', 'tw-retr', fmtRetr(st.retr)),
+			advRow('连续劣化', 'tw-bad', fmtBad(st.bad, eng)),
+			advRow('正常基线', 'tw-base', fmtBase(st.base)),
+			advRow('免重启窗口', 'tw-quiet', fmtQuiet(qs, qe, st.quiet)),
+			advRow('重启抑制', 'tw-mute', fmtMute(st.mute_end, st.mute)),
+			advRow('熔断冷却', 'tw-cool', fmtCool(st.fail_ts, cool))
+		];
+
+		var advLink = E('a', {
+			'id': 'tw-adv-toggle',
+			'href': '#',
+			'role': 'button',
+			'aria-expanded': 'false',
+			'click': ui.createHandlerFn(this, 'toggleAdv')
+		}, '显示诊断信息（' + advRows.length + ' 项）▾');
+
+		var statusTable = E('table', { 'class': 'table', 'id': 'tw-status-table' }, [
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, '链路状态'),
+				stateCell
+			]),
+			row('当前速率', 'tw-speed', fmtRate(st.speed, st.rev)),
+			row('链路延迟 RTT', 'tw-rtt', numOrDash(st.rtt, ' ms', 9999)),
+			row('隧道丢包', 'tw-loss', fmtLoss(st.loss)),
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'th', 'width': '34%' }, '检测时间'),
+				timeCell
+			]),
+			row('判定说明', 'tw-msg', st.msg || '—'),
+			E('tr', { 'class': 'tr tw-more' }, [
+				E('td', { 'class': 'td', 'colspan': 2, 'style': 'text-align:center;padding:6px 8px' }, advLink)
+			])
+		].concat(advBody));
 
 		var omit = uci.get('tunnel_watchdog', 'settings', 'omit') || '3';
 		var strm = uci.get('tunnel_watchdog', 'settings', 'streams') || '4';
 		var durt = uci.get('tunnel_watchdog', 'settings', 'duration') || '8';
 		var rpct = uci.get('tunnel_watchdog', 'settings', 'recover_pct') || '130';
 
-		var cfgPanel = E('div', { 'id': 'tw-cfg-panel', 'class': 'tw-kv-grid', 'style': 'display:none' }, [
-			kv('对端测速地址', 'tw-peer', peer),
-			kv('延迟探测目标', 'tw-ping', ping),
-			kv('判定阈值', 'tw-th', '速率 < %s Mbps 或 RTT > %s ms'.format(thr, rtt)),
-			kv('检测间隔', 'tw-itv', '每 %s 秒'.format(itv)),
-			kv('测速方式', 'tw-mode', '%s 秒 / 跳过 %s 秒 / %s 流'.format(durt, omit, strm)),
-			kv('恢复线', 'tw-recover', '阈值 × ' + rpct + '% 且 ≥ 基线一半')
+		var cfgTable = E('table', { 'class': 'table', 'id': 'tw-cfg-table', 'style': 'display:none' }, [
+			row('对端测速地址', 'tw-peer', peer),
+			row('延迟探测目标', 'tw-ping', ping),
+			row('判定阈值', 'tw-th',
+				'速率 < %s Mbps 或 RTT > %s ms 判定劣化，每 %s 秒检测'.format(thr, rtt, itv)),
+			row('测速方式', 'tw-mode',
+				'%s 秒 / 跳过前 %s 秒 / %s 条并发流'.format(durt, omit, strm)),
+			// 这里用拼接而不是 format：字符串里的百分号会被 format 当成占位符吃掉
+			row('恢复线', 'tw-recover',
+				'阈值 × ' + rpct + '%（且不低于基线一半），重启后过了这条线才算真恢复')
 		]);
 
-		var toggles = E('div', { 'class': 'tw-toggles' }, [
-			E('a', {
-				'id': 'tw-adv-toggle', 'href': '#', 'role': 'button', 'aria-expanded': 'false',
-				'click': ui.createHandlerFn(this, 'toggleAdv')
-			}, '诊断信息（7 项）▾'),
-			E('a', {
-				'id': 'tw-cfg-toggle', 'href': '#', 'role': 'button', 'aria-expanded': 'false',
-				'click': ui.createHandlerFn(this, 'toggleCfg')
-			}, '当前参数 ▾')
+		var cfgToggle = E('a', {
+			'id': 'tw-cfg-toggle',
+			'href': '#',
+			'role': 'button',
+			'aria-expanded': 'false',
+			'style': 'display:inline-block;padding:6px 12px;color:inherit;opacity:.72;font-size:.9em;text-decoration:none;cursor:pointer'
+		}, '显示当前参数（5 项）▾');
+
+		cfgToggle.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			var show = (cfgTable.style.display === 'none');
+			cfgTable.style.display = show ? '' : 'none';
+			cfgToggle.textContent = show ? '收起当前参数 ▴' : '显示当前参数（5 项）▾';
+			cfgToggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+		});
+
+		var actionRow = E('div', { 'style': 'padding:10px 12px;text-align:right;border-top:1px solid rgba(128,128,128,.12)' }, [
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'click': ui.createHandlerFn(this, 'handleEnable')
+			}, '启用守护'),
+			' ',
+			E('button', {
+				'class': 'btn cbi-button cbi-button-apply',
+				'click': ui.createHandlerFn(this, 'handleCheck')
+			}, '立即检测'),
+			' ',
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'click': ui.createHandlerFn(this, 'handleRestart')
+			}, '重启守护')
 		]);
 
 		var body = E('div', { 'class': 'cbi-map' }, [
 			E('style', {}, CSS),
 			E('h2', { 'name': 'content' }, 'EasyTier 隧道守护'),
-			kpiGrid,
-			infoBar,
-			toggles,
-			advPanel,
-			cfgPanel,
+			E('div', { 'class': 'cbi-map-descr' },
+				'按周期测量隧道对端的 iperf3 速率与 RTT，劣化时自动重启 EasyTier 修复链路。'),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '实时状态'),
+				E('div', { 'class': 'cbi-section-node' }, [ statusTable, actionRow ])
+			]),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '当前参数'),
+				E('div', { 'class': 'cbi-section-node' }, [
+					E('div', { 'class': 'tw-more', 'style': 'text-align:center' }, cfgToggle),
+					cfgTable
+				])
+			]),
+
 			self.renderUpdate()
 		]);
 
@@ -726,9 +760,7 @@ return view.extend({
 		this._raw = st;
 		this.paintState();
 
-		setText('tw-speed', numOrDash(st.speed, ' Mbps'));
-		var revTxt = numOrDash(st.rev, ' Mbps');
-		setText('tw-speed-rev', revTxt === '—' ? '' : '最近下行 ' + revTxt);
+		setText('tw-speed', fmtRate(st.speed, st.rev));
 		setText('tw-rtt', numOrDash(st.rtt, ' ms', 9999));
 		setText('tw-loss', fmtLoss(st.loss));
 		setText('tw-retr', fmtRetr(st.retr));
