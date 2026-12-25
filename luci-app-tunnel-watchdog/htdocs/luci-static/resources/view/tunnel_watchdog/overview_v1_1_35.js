@@ -9,7 +9,7 @@ var SCRIPT = '/usr/sbin/tunnel_watchdog';
 var UPD    = '/usr/sbin/tunnel_watchdog_update';
 var INIT   = '/etc/init.d/tunnel-watchdog';
 var STATUS = '/tmp/tunnel_watchdog.status.json';
-var VER    = '1.1.34';
+var VER    = '1.1.35';
 
 // 状态圆点样式：内联在视图里，改配色不用再动 Makefile 去装 CSS 文件。
 // 「链路状态」是「实时状态」表的第一行，圆点就放在单元格里；
@@ -259,16 +259,11 @@ function isBusy(st) {
 	return !!(st && (st.state === 'checking' || st.state === 'fixing'));
 }
 
-// ---------- 插件更新：过程写在页面上 ----------
-var UPDLOG = [];
-
+// ---------- 插件更新：提示走原生 toast，不占页面高度 ----------
 function updSay(msg) {
-	UPDLOG.push('[' + new Date().toTimeString().slice(0, 8) + '] ' + msg);
-	var n = document.getElementById('tw-upd-log');
-	if (n) {
-		n.textContent = UPDLOG.slice(-8).join('\n');
-		n.style.display = UPDLOG.length ? '' : 'none';
-	}
+	// 仅在出错或关键节点由调用方触发通知；这里保留空实现避免旧调用报错
+	if (typeof console !== 'undefined' && console.log)
+		console.log('[tunnel-watchdog] ' + msg);
 }
 
 // 给任意 Promise 加硬超时：RPC 不返回也不会把按钮永远卡在「转圈」状态。
@@ -351,23 +346,21 @@ return view.extend({
 
 	renderHeaderUpdate: function() {
 		var self = this;
-		var bCheck = E('a', {
+		var bCheck = E('button', {
 			'id': 'tw-upd-check',
-			'href': '#',
-			'role': 'button',
-			'style': 'color:var(--primary-color,#3b82f6);text-decoration:none;cursor:pointer;white-space:nowrap'
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'style': 'padding:2px 10px;font-size:12px;line-height:1.5;min-height:0;font-weight:400'
 		}, '检查更新');
 		var bUpd = E('button', {
 			'id': 'tw-upd-btn',
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-apply',
-			'style': 'display:none;padding:2px 10px;font-size:12px;line-height:1.5;min-height:0'
+			'style': 'display:none;padding:2px 10px;font-size:12px;line-height:1.5;min-height:0;font-weight:400'
 		}, '立即更新');
 
 		bCheck.addEventListener('click', function(ev) {
 			ev.preventDefault();
-			if (bCheck.getAttribute('data-busy') === '1')
-				return;
 			self.doCheck(bCheck, bUpd);
 		});
 
@@ -379,33 +372,24 @@ return view.extend({
 		return E('span', {
 			'style': 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:400'
 		}, [
-			E('span', { 'style': 'opacity:.72' }, versionNode()),
-			E('span', { 'style': 'opacity:.45' }, '·'),
+			E('span', { 'style': 'opacity:.65' }, versionNode()),
 			bCheck,
-			E('span', { 'id': 'tw-upd-remote', 'style': 'opacity:.72;display:none' }, ''),
 			bUpd
 		]);
 	},
 
-	// 只查版本，不动任何文件
+	// 只查版本，不动任何文件；状态直接反馈在按钮上，异常才弹 toast
 	doCheck: function(bCheck, bUpd) {
-		UPDLOG.length = 0;
-		bCheck.setAttribute('data-busy', '1');
-		bCheck.style.opacity = '0.5';
+		bCheck.disabled = true;
 		bCheck.textContent = '检查中…';
 		bUpd.style.display = 'none';
-		var rem = document.getElementById('tw-upd-remote');
-		if (rem) { rem.style.display = 'none'; rem.textContent = ''; }
-		updSay('① 正在访问 GitHub（依次尝试 5 个镜像，最多 30 秒）…');
 
 		guard(fs.exec(UPD, [ 'check' ]), 30000).then(function(r) {
-			bCheck.setAttribute('data-busy', '0');
-			bCheck.style.opacity = '';
-			bCheck.textContent = '检查更新';
+			bCheck.disabled = false;
 
 			if (r.code === -2) {
-				updSay('! 30 秒无响应：路由器出网很慢或被拦截，可稍后重试');
-				if (rem) { rem.style.display = ''; rem.textContent = '检查超时'; }
+				bCheck.textContent = '重试检查';
+				ui.addNotification(null, E('p', {}, '检查更新超时（30 秒无响应），可稍后重试'), 'warning');
 				return;
 			}
 
@@ -417,40 +401,38 @@ return view.extend({
 
 			if (!j || !j.ok) {
 				var why = (j && j.error) || (String(r.stderr || '').trim()) || '返回内容无法解析';
-				updSay('✗ ' + why);
-				if (rem) { rem.style.display = ''; rem.textContent = '检查失败'; }
+				bCheck.textContent = '检查失败';
+				ui.addNotification(null, E('p', {}, '检查更新失败：' + why), 'error');
 				return;
 			}
 
 			if (j.newer) {
-				updSay('② 发现新版本 v' + j.remote + '（本机 v' + j.local + '），可点「更新到 v' + j.remote + '」');
+				bCheck.style.display = 'none';
 				bUpd.textContent = '更新到 v' + j.remote;
 				bUpd.disabled = false;
 				bUpd.style.opacity = '';
 				bUpd.style.display = '';
-				if (rem) { rem.style.display = 'none'; }
 			}
 			else {
-				updSay('② 已是最新（本机 v' + j.local + '）');
 				bUpd.style.display = 'none';
-				if (rem) { rem.style.display = ''; rem.textContent = '已是最新'; }
+				bCheck.textContent = '已是最新';
+				window.setTimeout(function() {
+					if (bCheck.style.display !== 'none' && !bCheck.disabled)
+						bCheck.textContent = '检查更新';
+				}, 4000);
 			}
 		});
 	},
 
 	// 下载并安装：由 /usr/sbin/tunnel_watchdog_update 完成，
 	// 只覆盖程序文件，/etc/config 里的参数不动。
-	//
-	// 1.1.15：安装不能占着 RPC 跑（rpcd 有 20 秒上限），改后台执行。
-	// 1.1.18：不再弹确认框；轮询 update 的 result 拿后台结论，版本号只作兜底。
-	//         等满 1 分钟无论结果都刷新一次，不会卡在页面上。
 	doApply: function(bUpd, bCheck) {
 		var self = this;
 
 		bUpd.disabled = true;
+		bUpd.textContent = '更新中…';
 		bCheck.disabled = true;
-		UPDLOG.length = 0;
-		updSay('③ 提交后台安装任务…');
+		ui.addNotification(null, E('p', {}, '正在后台下载并安装更新，完成后页面将自动刷新…'), 'info');
 
 		L.resolveDefault(fs.read(SCRIPT), '').then(function(txt) {
 			var m = /^VERSION=([0-9][0-9.]*)/m.exec(String(txt || ''));
@@ -464,26 +446,26 @@ return view.extend({
 				if (r.code !== 0 || out.indexOf('started') === -1)
 					throw new Error((out || String(r.stderr || '').trim() || ('退出码 ' + r.code)).split('\n').pop());
 
-				updSay('④ 后台开始下载安装，完成后页面会自动刷新…');
 				return self.waitUpdate(before, 60, function(msg) {
-					updSay('   ' + msg);
+					updSay(msg);
 				});
 			});
 		}).then(function(v) {
 			if (!v) {
-				updSay('! 等待超时：安装可能仍在后台继续，2 秒后自动刷新确认');
+				ui.addNotification(null, E('p', {}, '等待超时，安装可能仍在后台继续，即将自动刷新确认'), 'warning');
 				window.setTimeout(function() { location.reload(); }, 2000);
 				return;
 			}
 
-			updSay('✔ 已更新到 v' + v + '，1.5 秒后刷新');
+			bUpd.textContent = '已更新 v' + v;
+			ui.addNotification(null, E('p', {}, '已更新到 v' + v + '，即将自动刷新'), 'success');
 			window.setTimeout(function() { location.reload(); }, 1500);
 		}).catch(function(e) {
 			var m = (e && e.message) ? e.message : String(e);
-			updSay('✗ ' + m);
 			ui.addNotification(null, E('p', {},
 				'更新未完成：' + m + '。可 SSH 执行 /usr/sbin/tunnel_watchdog_update apply 看完整输出'), 'error');
 			bUpd.disabled = false;
+			bUpd.textContent = '重试更新';
 			bCheck.disabled = false;
 		});
 	},
@@ -674,10 +656,6 @@ return view.extend({
 				E('span', {}, 'EasyTier 隧道守护'),
 				self.renderHeaderUpdate()
 			]),
-			E('pre', {
-				'id': 'tw-upd-log',
-				'style': 'display:none;margin:0 0 12px 0;padding:8px 12px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;border-radius:6px;background:rgba(128,128,128,.06)'
-			}, ''),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '实时状态'),
