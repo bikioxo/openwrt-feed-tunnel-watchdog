@@ -79,17 +79,19 @@ hint_pkg() {
 
 # ---------- 下载：按镜像顺序试，成功即止 ----------
 fetch() {
-	local rel="$1" out="$2" base
+	local rel="$1" out="$2" base ts url
+	ts=$(date +%s 2>/dev/null || echo 0)
 
 	for base in $MIRRORS; do
 		rm -f "$out"
+		url="$base/$rel?t=$ts"
 
 		if command -v wget >/dev/null 2>&1; then
-			wget -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
+			wget -q -T 15 -O "$out" "$url" 2>/dev/null
 		elif command -v uclient-fetch >/dev/null 2>&1; then
-			uclient-fetch -q -T 15 -O "$out" "$base/$rel" 2>/dev/null
+			uclient-fetch -q -T 15 -O "$out" "$url" 2>/dev/null
 		elif command -v curl >/dev/null 2>&1; then
-			curl -fsS -m 20 -o "$out" "$base/$rel" 2>/dev/null
+			curl -fsS -m 20 -o "$out" "$url" 2>/dev/null
 		else
 			NO_TOOL=1
 			return 2
