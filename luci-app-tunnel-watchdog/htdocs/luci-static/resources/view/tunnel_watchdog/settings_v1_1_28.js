@@ -14,23 +14,23 @@ var VER    = '1.1.28';                        // 本文件的版本（前端）
 var FIELDS = [
 	{
 		key: 'enabled', title: '启用守护', type: 'bool', def: '1',
-		desc: '关闭后守护进程保持待机，不做任何测速与重启。'
+		desc: '关闭后保持待机，不测速、不重启。'
 	},
 	{
 		key: 'interval', title: '检测周期（秒）', type: 'int', def: '1800', min: 10, max: 86400,
-		desc: '两轮检测之间的间隔。原脚本 cron 为每 30 分钟一次，即 1800 秒。单轮检测约需 10~60 秒。'
+		desc: '两轮检测间隔，默认 1800（30 分钟）。'
 	},
 	{
-		key: 'startup_delay', title: '开机启动延迟（秒）', type: 'int', def: '20', min: 0, max: 600,
-		desc: '开机后先等待网络与 EasyTier 就绪，再开始首轮检测。'
+		key: 'startup_delay', title: '开机延迟（秒）', type: 'int', def: '20', min: 0, max: 600,
+		desc: '开机后等待网络就绪再开始首轮检测。'
 	},
 	{
 		key: 'peer_ip', title: '对端 iperf3 地址', type: 'ip', def: '10.10.10.2',
-		desc: '隧道对端运行 iperf3 -s 的地址（EasyTier 虚拟网段）。'
+		desc: '对端运行 iperf3 -s 的虚拟 IP。'
 	},
 	{
 		key: 'ping_ip', title: '延迟探测目标', type: 'ip', def: '10.5.5.1',
-		desc: '用于测量 RTT 的地址，通常填对端的业务网关。'
+		desc: '用于测量 RTT 的对端地址。'
 	},
 	{
 		key: 'port', title: 'iperf3 端口', type: 'int', def: '5201', min: 1, max: 65535,
@@ -38,79 +38,79 @@ var FIELDS = [
 	},
 	{
 		key: 'duration', title: '单次测速时长（秒）', type: 'int', def: '8', min: 1, max: 60,
-		desc: 'TCP 隧道里前几秒基本在慢启动，3 秒测出来的数字没有代表性（0~2 Mbps 很常见）。建议 8 秒。'
+		desc: '建议 8 秒，避免落入 TCP 慢启动区间。'
 	},
 	{
 		key: 'omit', title: '跳过前 N 秒', type: 'int', def: '3', min: 0, max: 60,
-		desc: 'iperf3 -O：开头这段不统计，跳过慢启动。必须比测速时长至少短 3 秒。'
+		desc: 'iperf3 -O，需比测速时长至少短 3 秒。'
 	},
 	{
 		key: 'streams', title: '并发流数', type: 'int', def: '4', min: 1, max: 16,
-		desc: 'iperf3 -P：单流在隧道里一丢包就整体塌陷，多条流能显著减轻这个现象。'
+		desc: 'iperf3 -P 并发连接数。'
 	},
 	{
 		key: 'threshold', title: '最低速率阈值（Mbps）', type: 'num', def: '15', min: 0, max: 100000,
-		desc: '速率低于该值即判定链路劣化，触发自动重启修复。'
+		desc: '低于该值判定为劣化。'
 	},
 	{
 		key: 'rtt_max', title: '最大延迟阈值（ms）', type: 'num', def: '200', min: 1, max: 60000,
-		desc: 'RTT 超过该值同样判定劣化。'
+		desc: '高于该值判定为劣化。'
 	},
 	{
 		key: 'rtt_check', title: '参与 RTT 判定', type: 'bool', def: '1',
-		desc: '关闭后只看速率，忽略延迟。若对端不响应 ICMP 导致反复重启，可关闭此项。'
+		desc: '关闭后仅按速率判定，忽略延迟。'
 	},
 	{
-		key: 'settle', title: '重启后等待时间（秒）', type: 'int', def: '40', min: 0, max: 600,
-		desc: '重启隧道服务后等待其重新建链，再复测。'
+		key: 'settle', title: '重启后等待（秒）', type: 'int', def: '40', min: 0, max: 600,
+		desc: '重启服务后等待建链再复测。'
 	},
 	{
 		key: 'engage', title: '连续劣化采样次数', type: 'int', def: '2', min: 1, max: 5,
-		desc: '坏样本 10 秒后自动复测，连续这么多次才认定劣化并重启。单次抖动就重启，代价是每次断流一分钟。'
+		desc: '间隔 10 秒复测，连续达标次数才动手。'
 	},
 	{
 		key: 'max_attempts', title: '单轮最多重启次数', type: 'int', def: '4', min: 1, max: 20,
-		desc: '连续重启该次数仍无法恢复则熔断，等下一轮再试。'
+		desc: '达到上限后熔断，等待下轮检测。'
 	},
 	{
 		key: 'recover_pct', title: '恢复线（阈值百分比）', type: 'int', def: '130', min: 100, max: 300,
-		desc: '重启后要回到「阈值 × 这个百分比」才算真恢复，且不低于正常基线的一半。只在阈值线上来回（15.20 对阈值 15）会误判成功，半小时后必然又劣化。'
+		desc: '重启后需超过「阈值 × 百分比」且 ≥ 基线一半。'
 	},
 	{
-		key: 'cooldown', title: '熔断冷却时间（秒）', type: 'int', def: '300', min: 0, max: 86400,
-		desc: '熔断后至少间隔这么久才再次尝试修复，防止无限重启。填 0 表示不冷却。'
+		key: 'cooldown', title: '熔断冷却（秒）', type: 'int', def: '300', min: 0, max: 86400,
+		desc: '熔断后的最小间隔，0 为不冷却。'
 	},
 	{
 		key: 'rev_check', title: '劣化时反向测速', type: 'bool', def: '1',
-		desc: '劣化后额外测一次反方向（本端下载），日志里给出「上行 x / 下行 y」。上行慢下行快＝卡在本端上行；两边都慢＝整条路径。每次多花一个测速周期。'
+		desc: '额外测下行，辅助区分上行瓶颈与整条路径劣化。'
 	},
 	{
-		key: 'suppress_after', title: '重启抑制 · 连续无效轮数', type: 'int', def: '2', min: 0, max: 5,
-		desc: '连续这么多轮「重启打满也没提升」就暂停重启。夜间外部拥塞重启无用，只会白断流。由上方「启用重启抑制」总开关控制。'
+		key: 'suppress_after', title: '抑制 · 连续无效轮数', type: 'int', def: '2', min: 0, max: 5,
+		desc: '连续重启无提升达该轮数后暂停重启。'
 	},
 	{
-		key: 'suppress_minutes', title: '重启抑制 · 暂停时长（分钟）', type: 'int', def: '120', min: 0, max: 1440,
-		desc: '抑制期间照常测速、照常记录，只是不动服务。'
+		key: 'suppress_minutes', title: '抑制 · 暂停时长（分钟）', type: 'int', def: '120', min: 0, max: 1440,
+		desc: '抑制期间仍正常测速并记录日志。'
 	},
 	{
 		key: 'quiet_start', title: '免重启窗口 · 开始', type: 'time', def: '19:30', model: 'off',
-		desc: '窗口内只测速记录、不重启（晚高峰重启基本救不回来）。默认 19:30 起：实测 18:45 就开始抖。由上方「启用免重启窗口」总开关控制。'
+		desc: '窗口内仅记录不重启（24 小时制）。'
 	},
 	{
 		key: 'quiet_end', title: '免重启窗口 · 结束', type: 'time', def: '23:30', model: 'off',
-		desc: '可跨零点，例如 22:00 → 02:00。'
+		desc: '可跨零点，如 22:00 ~ 02:00。'
 	},
 	{
-		key: 'restart_dead_svc', title: '本端服务停止时自动拉起', type: 'bool', def: '1',
-		desc: '测速不可达时，用 ubus 检查本端隧道服务是否还在运行；已停止则先重启它（对端真的关机时不会误动作）。'
+		key: 'restart_dead_svc', title: '本端服务停止时拉起', type: 'bool', def: '1',
+		desc: '不可达时若本端服务已停则先重启它。'
 	},
 	{
 		key: 'easytier_init', title: '隧道服务脚本', type: 'text', def: '/etc/init.d/easytier',
-		desc: '劣化时被重启的服务脚本路径。'
+		desc: '劣化时重启的服务 init 脚本路径。'
 	},
 	{
 		key: 'log_max_kb', title: '日志上限（KB）', type: 'int', def: '256', min: 8, max: 8192,
-		desc: '超过后自动保留最近 300 行。日志位于 /tmp，重启即清空。'
+		desc: '超限后保留最近 300 行（存于 /tmp）。'
 	}
 ];
 
@@ -148,8 +148,10 @@ function say(msg) {
 	var n;
 	LOGLINES.push('[' + new Date().toTimeString().slice(0, 8) + '] ' + msg);
 	n = document.getElementById('tw-save-log');
-	if (n)
+	if (n) {
 		n.textContent = LOGLINES.slice(-10).join('\n');
+		n.style.display = LOGLINES.length ? '' : 'none';
+	}
 }
 
 function setText(id, text) {
@@ -471,64 +473,65 @@ return view.extend({
 		]);
 	},
 
-	// 1.1.26：夜间保护区块带两个总开关（窗口 / 抑制）。关闭时对应输入框变灰、
-	// 保存时写成后端认的 off / 0；重新勾上则按输入框（或默认值）保存。
-	renderNightSection: function() {
+	renderQuietRows: function() {
 		var self = this;
 		var qs = String(this.value('quiet_start', '19:30'));
 		var qe = String(this.value('quiet_end', '23:30'));
 		var qOn = (qs !== 'off' && qe !== 'off');
+
+		var cb = el('input', { 'id': 'tw_quiet_on', 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
+		cb.checked = !!qOn;
+		this._nodes = this._nodes || {};
+		this._nodes.tw_quiet_on = cb;
+
+		cb.addEventListener('change', function() {
+			self.setNightDisabled([ 'quiet_start', 'quiet_end' ], !cb.checked);
+		});
+
+		var sw = el('div', { 'class': 'cbi-value' }, [
+			el('label', { 'class': 'cbi-value-title', 'for': 'tw_quiet_on' }, '启用免重启窗口'),
+			el('div', { 'class': 'cbi-value-field' }, [
+				cb,
+				el('div', { 'class': 'cbi-value-description' }, '窗口时段内仅测速记录、不重启隧道。')
+			])
+		]);
+
+		var rows = [ sw ].concat(FIELDS.filter(function(f) {
+			return f.key === 'quiet_start' || f.key === 'quiet_end';
+		}).map(function(f) { return self.renderField(f); }));
+
+		this.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qOn);
+		return rows;
+	},
+
+	renderSuppRows: function() {
+		var self = this;
 		var sOn = parseInt(this.value('suppress_after', '2'), 10) > 0
 			&& parseInt(this.value('suppress_minutes', '120'), 10) > 0;
 
-		function switchRow(id, title, desc, on) {
-			var cb = el('input', { 'id': id, 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
-			cb.checked = !!on;
-			return {
-				cb: cb,
-				node: el('div', { 'class': 'cbi-value' }, [
-					el('label', { 'class': 'cbi-value-title', 'for': id }, title),
-					el('div', { 'class': 'cbi-value-field' }, [
-						cb,
-						el('div', { 'class': 'cbi-value-description' }, desc)
-					])
-				])
-			};
-		}
-
-		function fieldsOf(keys) {
-			return FIELDS.filter(function(f) { return keys.indexOf(f.key) !== -1; })
-				.map(function(f) { return self.renderField(f); });
-		}
-
-		var qSw = switchRow('tw_quiet_on', '启用免重启窗口',
-			'关闭后，窗口时段内劣化也会照常重启隧道。默认开启：19:30 ~ 23:30 只测速记录、不重启。', qOn);
-		var sSw = switchRow('tw_supp_on', '启用重启抑制',
-			'关闭后，连续重启无提升也不会暂停重启。默认开启：连续 2 轮无效暂停 120 分钟，期间只测速记录。', sOn);
-
+		var cb = el('input', { 'id': 'tw_supp_on', 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
+		cb.checked = !!sOn;
 		this._nodes = this._nodes || {};
-		this._nodes.tw_quiet_on = qSw.cb;
-		this._nodes.tw_supp_on = sSw.cb;
+		this._nodes.tw_supp_on = cb;
 
-		qSw.cb.addEventListener('change', function() {
-			self.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qSw.cb.checked);
-		});
-		sSw.cb.addEventListener('change', function() {
-			self.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sSw.cb.checked);
+		cb.addEventListener('change', function() {
+			self.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !cb.checked);
 		});
 
-		var rows = [ qSw.node ]
-			.concat(fieldsOf([ 'quiet_start', 'quiet_end' ]))
-			.concat([ sSw.node ])
-			.concat(fieldsOf([ 'suppress_after', 'suppress_minutes' ]));
-
-		this.setNightDisabled([ 'quiet_start', 'quiet_end' ], !qOn);
-		this.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sOn);
-
-		return el('div', { 'class': 'cbi-section' }, [
-			el('h3', {}, '夜间保护（窗口 / 抑制）'),
-			el('div', { 'class': 'cbi-section-node' }, rows)
+		var sw = el('div', { 'class': 'cbi-value' }, [
+			el('label', { 'class': 'cbi-value-title', 'for': 'tw_supp_on' }, '启用重启抑制'),
+			el('div', { 'class': 'cbi-value-field' }, [
+				cb,
+				el('div', { 'class': 'cbi-value-description' }, '连续重启无提升时暂停重启一段时间。')
+			])
 		]);
+
+		var rows = [ sw ].concat(FIELDS.filter(function(f) {
+			return f.key === 'suppress_after' || f.key === 'suppress_minutes';
+		}).map(function(f) { return self.renderField(f); }));
+
+		this.setNightDisabled([ 'suppress_after', 'suppress_minutes' ], !sOn);
+		return rows;
 	},
 
 	// 自己画并自己绑事件：完全不经过 ui.createHandlerFn，
@@ -561,12 +564,46 @@ return view.extend({
 		var self = this;
 		var actions = this.renderActions();
 
+		function pick(keys) {
+			return FIELDS.filter(function(f) { return keys.indexOf(f.key) !== -1; })
+				.map(function(f) { return self.renderField(f); });
+		}
+
+		var basicRows = pick([ 'enabled', 'peer_ip', 'ping_ip', 'interval', 'threshold', 'rtt_max', 'max_attempts' ])
+			.concat(this.renderQuietRows());
+
+		var advPanel = el('div', { 'id': 'tw-settings-adv', 'style': 'display:none;margin-top:8px' }, [
+			this.renderSection('测速与启动调优', [ 'startup_delay', 'port', 'duration', 'omit', 'streams' ]),
+			this.renderSection('判定与修复调优', [ 'rtt_check', 'engage', 'settle', 'recover_pct', 'cooldown', 'rev_check', 'restart_dead_svc', 'easytier_init' ]),
+			el('div', { 'class': 'cbi-section' }, [
+				el('h3', {}, '重启抑制与日志'),
+				el('div', { 'class': 'cbi-section-node' },
+					this.renderSuppRows().concat(pick([ 'log_max_kb' ])))
+			])
+		]);
+
+		var advToggle = el('a', {
+			'id': 'tw-settings-adv-toggle',
+			'href': '#',
+			'role': 'button',
+			'aria-expanded': 'false',
+			'style': 'display:inline-block;margin:6px 0 8px 4px;font-size:13px;color:inherit;opacity:.75;text-decoration:none;cursor:pointer'
+		}, '显示高级参数（16 项）▾');
+
+		advToggle.addEventListener('click', function(ev) {
+			ev.preventDefault();
+			var show = (advPanel.style.display === 'none');
+			advPanel.style.display = show ? '' : 'none';
+			advToggle.textContent = show ? '收起高级参数 ▴' : '显示高级参数（16 项）▾';
+			advToggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+		});
+
 		var body = el('div', { 'class': 'cbi-map' }, [
 			el('h2', { 'name': 'content' }, '隧道守护 · 参数设置'),
 			el('div', { 'class': 'cbi-map-descr' }, [
-				'改完点「保存并应用」：直接写入 /etc/config 并通知守护进程重载，不重启进程、不断当前检测。（',
+				'修改后点击「保存并应用」即时生效（',
 				versionNode(),
-				'）'
+				'）。'
 			]),
 
 			this.value('enabled', '1') === '1' ? '' : el('div', {
@@ -574,16 +611,17 @@ return view.extend({
 				'style': 'margin:0 0 1em 0'
 			}, '守护当前处于停用状态。勾选下方「启用守护」并保存，才会开始周期检测。'),
 
-			this.renderSection('运行控制', [ 'enabled', 'interval', 'startup_delay' ]),
-			this.renderSection('测速与探测', [ 'peer_ip', 'ping_ip', 'port', 'duration', 'omit', 'streams' ]),
-			this.renderSection('劣化判定与修复', [ 'threshold', 'rtt_max', 'rtt_check', 'engage', 'settle', 'recover_pct', 'max_attempts', 'cooldown', 'rev_check', 'restart_dead_svc', 'easytier_init' ]),
-			this.renderNightSection(),
-			this.renderSection('日志', [ 'log_max_kb' ]),
+			el('div', { 'class': 'cbi-section' }, [
+				el('h3', {}, '常用设置'),
+				el('div', { 'class': 'cbi-section-node' }, basicRows)
+			]),
 
-			// 保存过程日志（1.1.8 起）——卡在哪一步一目了然
+			advToggle,
+			advPanel,
+
 			el('pre', {
 				'id': 'tw-save-log',
-				'style': 'margin:0;padding:6px 8px;min-height:1.4em;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:inherit;background:transparent;border:0;'
+				'style': 'display:none;margin:8px 0 0 0;padding:8px 10px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;border-radius:6px;background:rgba(128,128,128,.06)'
 			}),
 
 			actions
