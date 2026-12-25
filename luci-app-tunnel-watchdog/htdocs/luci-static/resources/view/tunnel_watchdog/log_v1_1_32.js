@@ -51,7 +51,6 @@ return view.extend({
 				'守护进程每轮检测、自动修复与判定结果都记在这里。日志位于 /tmp，重启路由器即清空；页面每 5 秒自动刷新。'),
 
 			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '运行日志'),
 				E('div', { 'class': 'cbi-section-node' }, [
 					E('pre', {
 						'id': 'tw-log',
